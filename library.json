@@ -1,0 +1,21 @@
+{
+    "name": "crosspad-reps",
+    "version": "0.1.0",
+    "license": "GPL-3.0-or-later",
+    "description": "CrossPad REPS: finger-drumming lessons with a judged loop, reps, tempo and stars; the one app of the reps firmware kit",
+    "keywords": [
+        "crosspad",
+        "reps",
+        "finger-drumming",
+        "lessons",
+        "drums",
+        "lvgl"
+    ],
+    "dependencies": {
+        "crosspad-core": ">=2.46.0,<3.0.0",
+        "crosspad-gui": ">=2.13.0,<3.0.0"
+    },
+    "build": {
+        "appLibrary": true
+    }
+}

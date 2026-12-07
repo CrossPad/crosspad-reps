@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Host test of REPS' game, lessons and progress (no LVGL, no board):
+//   c++ -std=c++17 -O1 -Wall -Wextra -Werror -I src tests/test_game.cpp \
+//       src/RepsGame.cpp src/RepsLessons.cpp src/RepsProgress.cpp -o /tmp/reps_test && /tmp/reps_test
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "RepsGame.hpp"
+#include "RepsProgress.hpp"
+
+using namespace reps;
+
+static int s_fail = 0;
+#define CHECK(c)                                                   \
+    do {                                                           \
+        if (!(c)) {                                                \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c); \
+            ++s_fail;                                              \
+        }                                                          \
+    } while (0)
+
+static const Lesson& lessonOf(const char* name)
+{
+    for (const Course& c : kCourses)
+        for (int i = 0; i < c.n; ++i)
+            if (!std::strcmp(c.lessons[i].name, name)) return c.lessons[i];
+    std::abort();
+}
+
+/// Plays reps [first, last) of @p g: every note hit at its time + @p off,
+/// stepping the clock in 5 ms ticks like the UI.
+static void play(Game& g, int first, int last, double off, double& now, bool skipLane1 = false)
+{
+    const Lesson& L = *g.lesson;
+    for (int r = first; r < last; ++r)
+        for (int s = 0; s < kSteps; ++s) {
+            const double tn = g.tempo.noteT(r, s);
+            while (now + 0.005 < tn + off) {
+                now += 0.005;
+                g.tick(now);
+            }
+            for (int l = 0; l < L.nLanes; ++l)
+                if (L.lanes[l].hit(s) && !(skipLane1 && l == 1)) g.hit(l, tn + off);
+        }
+}
+
+static void settle(Game& g, double& now, double until)
+{
+    while (now < until) {
+        now += 0.005;
+        g.tick(now);
+    }
+}
+
+int main()
+{
+    /* the content */
+    int lessons = 0;
+    for (const Course& c : kCourses) {
+        CHECK(c.n >= 1 && c.n <= kMaxLessons);
+        for (int i = 0; i < c.n; ++i) {
+            const Lesson& L = c.lessons[i];
+            ++lessons;
+            CHECK(L.nLanes >= 1 && L.nLanes <= 16);
+            for (int l = 1; l < L.nLanes; ++l) CHECK(L.lanes[l].pad > L.lanes[l - 1].pad);
+        }
+    }
+    CHECK(lessons == 117);
+    CHECK(lessonOf("FULL KIT 16").nLanes == 16);
+
+    /* a perfect scored run: 4 reps, 100 %, 3 stars' worth */
+    {
+        Game g;
+        g.begin(&lessonOf("FOUR ON FLOOR"), Mode::Play);
+        double now = 10.0;
+        g.start(now + 0.15);
+        play(g, 0, 4, 0.0, now);
+        settle(g, now, g.tempo.repStart(4) + 0.2);
+        CHECK(g.done());
+        CHECK(g.nPlay == 4);
+        for (int i = 0; i < 4; ++i) CHECK(std::fabs(g.playAcc[i] - 1.0f) < 1e-6f);
+        CHECK(g.counts[0] == 4 * 6 && g.counts[1] == 0 && g.counts[2] == 0);
+        CHECK(g.takeFinishedReps() == 4);
+    }
+
+    /* nothing played: four reps of misses */
+    {
+        Game g;
+        g.begin(&lessonOf("BACKBEAT"), Mode::Play);
+        double now = 0;
+        g.start(0.15);
+        settle(g, now, g.tempo.repStart(4) + 0.2);
+        CHECK(g.done());
+        for (int i = 0; i < 4; ++i) CHECK(g.playAcc[i] == 0.0f);
+        CHECK(g.counts[2] == 4 * 4);
+    }
+
+    /* 60 ms late = GOOD (half credit), 30 ms early = PERFECT */
+    {
+        Game g;
+        g.begin(&lessonOf("ONE PAD PULSE"), Mode::Play);
+        double now = 0;
+        g.start(0.15);
+        play(g, 0, 1, 0.060, now);
+        CHECK(g.lastHit.q == Q::Good && g.lastHit.d > 0.05);
+        play(g, 1, 2, -0.030, now);
+        CHECK(g.lastHit.q == Q::Perfect && g.lastHit.d < 0);
+        settle(g, now, g.tempo.repStart(2) + 0.09);
+        CHECK(g.nLast == 1 && std::fabs(g.last[0].acc - 0.5f) < 1e-6f && !g.last[0].clean);
+        play(g, 2, 3, 0.0, now);
+        settle(g, now, g.tempo.repStart(3) + 0.09);
+        CHECK(g.nLast == 2 && std::fabs(g.last[1].acc - 1.0f) < 1e-6f && g.last[1].clean);
+    }
+
+    /* an EXTRA costs 5 % and the streak */
+    {
+        Game g;
+        g.begin(&lessonOf("HALF NOTES"), Mode::Practice);
+        double now = 0;
+        g.start(0.15);
+        play(g, 0, 1, 0.0, now);
+        g.hit(0, g.tempo.noteT(0, 4));   // step 4: no note within 100 ms
+        CHECK(g.streak == 0 && g.lastHit.q == Q::Extra);
+        settle(g, now, g.tempo.repStart(1) + 0.15);
+        CHECK(std::fabs(g.last[0].acc - 0.95f) < 1e-5f && g.last[0].clean);
+    }
+
+    /* practice: AUTO raises the tempo by 4 after 3 clean reps, from the rep after next */
+    {
+        Game g;
+        const Lesson& L = lessonOf("BACKBEAT");
+        g.begin(&L, Mode::Practice);
+        double now = 0;
+        g.start(0.15);
+        play(g, 0, 3, 0.0, now);
+        settle(g, now, g.tempo.repStart(3) + 0.15);
+        CHECK(g.repN == 3);
+        CHECK(g.tempo.n == 2 && g.tempo.seg[1].rep == 4 && std::lround(g.tempo.seg[1].bpm) == L.bpm + 4);
+        CHECK(g.toast.on && !std::strcmp(g.toast.a, "TEMPO UP"));
+        CHECK(g.clean == 0);
+        /* a miss breaks the clean run */
+        play(g, 3, 4, 0.0, now, true);
+        settle(g, now, g.tempo.repStart(4) + 0.15);
+        CHECK(!g.last[3].clean && g.clean == 0);
+        /* manual tempo starts from the next rep */
+        const int r0 = g.tempo.repAt(now);
+        g.setBpm(now, 120);
+        CHECK(g.tempo.segFor(r0 + 1).bpm == 120.0f && g.tempo.segFor(r0).bpm != 120.0f);
+    }
+
+    /* progress: unlocks, round trip, streak */
+    {
+        Progress p;
+        CHECK(p.courseOpen(0) && !p.courseOpen(1));
+        CHECK(p.lessonOpen(0, 0) && !p.lessonOpen(0, 1));
+        CHECK(p.record(0, 0, 2, 0.85f));
+        CHECK(!p.record(0, 0, 1, 0.70f));
+        CHECK(p.stars(0, 0) == 2 && std::fabs(p.best(0, 0) - 0.85f) < 1e-3f);
+        CHECK(p.lessonOpen(0, 1) && !p.courseOpen(1));
+        p.record(0, 1, 1, 0.61f);
+        CHECK(p.courseOpen(1));
+        p.addRep(20000);
+        p.addRep(20001);
+        p.addRep(20002);
+        p.addRep(20002);
+        CHECK(p.repsOn(20002) == 2 && p.streak(20002) == 3 && p.streak(20003) == 3 && p.streak(20004) == 0);
+        p.setLast(1, 3);
+        Progress q;
+        q.parse(p.serialize().c_str());
+        CHECK(q.stars(0, 0) == 2 && q.stars(0, 1) == 1 && q.courseOpen(1));
+        CHECK(q.lastCourse() == 1 && q.lastLesson() == 3);
+        CHECK(q.repsOn(20002) == 2 && q.streak(20002) == 3);
+        CHECK(q.today(-1) == 20002 && q.today(30000) == 30000);
+        CHECK(Progress::weekday(0) == 3);       // 1970-01-01 was a Thursday
+        CHECK(Progress::weekday(20430) == 0);   // 2025-12-08 is a Monday
+    }
+
+    if (s_fail) {
+        std::printf("%d check(s) failed\n", s_fail);
+        return 1;
+    }
+    std::printf("all REPS checks passed\n");
+    return 0;
+}
