@@ -112,6 +112,21 @@ int Game::bpmShown(double now) const
     return pendBpm_ ? pendBpm_ : lesson->bpm;
 }
 
+uint32_t Game::chromeKey(double now) const
+{
+    uint32_t h = 2166136261u;
+    auto mixIn = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+    const int r0 = playing_ ? tempo.repAt(now) : -1;
+    mixIn((uint32_t)bpmShown(now));
+    mixIn((uint32_t)(playing_ && r0 >= 0 ? repNumber(r0) : repN));
+    // repN, not nLast: the strip holds 8 reps, so its length stops changing
+    // at the eighth while its content moves on with every rep after it.
+    mixIn((uint32_t)repN);
+    mixIn((uint32_t)clean);
+    mixIn((uint32_t)demo | ((uint32_t)playing_ << 1) | ((uint32_t)autoTempo << 2));
+    return h;
+}
+
 int Game::takeFinishedReps()
 {
     const int n = finished_;
@@ -248,14 +263,17 @@ void Game::finalize(double now)
         }
         if (cl && clean >= kCleanNeed && autoTempo) {
             clean = 0;
-            const int bpm = (int)std::lround(tempo.segFor(r + 1).bpm) + kTempoUp;
+            // AUTO ends at the lesson's tempo + kGoalOver; there, and above it
+            // (the learner's own +4), a clean rep is announced like any other.
+            const int cur = (int)std::lround(tempo.segFor(r + 1).bpm);
             const int goal = lesson->bpm + kGoalOver;
-            if (bpm <= goal + kTempoUp) {
+            if (cur < goal) {
+                const int bpm = cur + kTempoUp < goal ? cur + kTempoUp : goal;
                 tempo.change(r + 2, (float)bpm);
                 std::snprintf(b, sizeof b, "%d BPM \xC2\xB7 FROM REP %d", bpm, repN + 2);
                 say(bpm >= goal ? "GOAL TEMPO" : "TEMPO UP", b, kLime, now);
+                continue;
             }
-            continue;
         }
         std::snprintf(a, sizeof a, "REP %d", repN);
         if (cl) std::snprintf(b, sizeof b, "%d%% \xC2\xB7 CLEAN", (int)std::lround(acc * 100));

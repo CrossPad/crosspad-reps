@@ -71,6 +71,11 @@ public:
     Q judged(int rep, int lane, int step) const;
     /// The rep number the bar starting with rep @p r will become.
     int repNumber(int r) const { return repN + (r - final); }
+    /// A value that changes whenever something the Practice screen draws
+    /// outside its moving lanes changes: the tempo, the rep number, the clean
+    /// boxes, the LAST REPS strip, the DEMO / AUTO keys. The UI redraws the
+    /// whole screen when it does, and only the lanes otherwise.
+    uint32_t chromeKey(double now) const;
 
     const Lesson* lesson = nullptr;
     Mode mode = Mode::Practice;

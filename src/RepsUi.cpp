@@ -1258,16 +1258,7 @@ uint32_t scaleColor(uint32_t c, float k)
 
 uint32_t chromeHash(double t)
 {
-    const Game& G = S.game;
-    uint32_t h = 2166136261u;
-    auto mixIn = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
-    const int r0 = G.playing() ? G.tempo.repAt(t) : -1;
-    mixIn((uint32_t)G.bpmShown(t));
-    mixIn((uint32_t)(G.playing() && r0 >= 0 ? G.repNumber(r0) : G.repN));
-    mixIn((uint32_t)G.clean);
-    mixIn((uint32_t)G.nLast);
-    mixIn((uint32_t)G.demo | ((uint32_t)G.playing() << 1) | ((uint32_t)G.autoTempo << 2) | ((uint32_t)S.full << 3));
-    return h;
+    return S.game.chromeKey(t) ^ (S.full ? 0x9E3779B9u : 0u);
 }
 
 } // namespace
