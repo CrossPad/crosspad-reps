@@ -57,6 +57,31 @@ static void settle(Game& g, double& now, double until)
     }
 }
 
+/// Runs @p g in 5 ms ticks until @p reps reps are scored, hitting every note
+/// of every @p nth rep at its time + @p off. @p onRep is called in the tick
+/// that scored a rep, with the redraw key from just before that tick.
+template <class F>
+static void loop(Game& g, double& now, int reps, double off, int nth, F onRep)
+{
+    const Lesson& L = *g.lesson;
+    while (g.repN < reps && now < 600) {
+        now += 0.005;
+        const int r0 = g.tempo.repAt(now);
+        for (int r = r0 - 1; r <= r0; ++r) {
+            if (r < 0 || r <= g.final || r % nth) continue;
+            for (int l = 0; l < L.nLanes; ++l)
+                for (int s = 0; s < kSteps; ++s) {
+                    const double tn = g.tempo.noteT(r, s) + off;
+                    if (L.lanes[l].hit(s) && g.judged(r, l, s) == Q::None && tn <= now) g.hit(l, tn);
+                }
+        }
+        const uint32_t before = g.chromeKey(now);
+        const int n0 = g.repN;
+        g.tick(now);
+        if (g.repN != n0) onRep(before);
+    }
+}
+
 int main()
 {
     /* the content */
@@ -151,6 +176,66 @@ int main()
         const int r0 = g.tempo.repAt(now);
         g.setBpm(now, 120);
         CHECK(g.tempo.segFor(r0 + 1).bpm == 120.0f && g.tempo.segFor(r0).bpm != 120.0f);
+    }
+
+    /* practice: AUTO ends at the lesson's tempo + kGoalOver and says GOAL TEMPO once;
+       every rep after that is still announced */
+    {
+        Game g;
+        const Lesson& L = lessonOf("ONE PAD PULSE");
+        g.begin(&L, Mode::Practice);
+        double now = 0;
+        g.start(0.15);
+        int top = 0, goalToasts = 0, silent = 0;
+        double said = g.toast.t;
+        loop(g, now, 24, 0.0, 1, [&](uint32_t) {
+            CHECK(g.last[g.nLast - 1].clean);
+            const int bpm = (int)std::lround(g.tempo.segFor(g.final + 2).bpm);
+            if (bpm > top) top = bpm;
+            if (!g.toast.on || g.toast.t == said) ++silent;
+            else if (!std::strcmp(g.toast.a, "GOAL TEMPO")) ++goalToasts;
+            said = g.toast.t;
+        });
+        CHECK(g.repN == 24);
+        CHECK(top == L.bpm + kGoalOver);
+        CHECK(goalToasts == 1);
+        CHECK(silent == 0);
+        CHECK(!std::strcmp(g.toast.a, "REP 24"));
+        /* above the goal by the learner's own +4: AUTO leaves the tempo alone */
+        g.setBpm(now, top + 4);
+        loop(g, now, 30, 0.0, 1, [](uint32_t) {});
+        CHECK(std::lround(g.tempo.segFor(g.final + 2).bpm) == top + 4);
+    }
+
+    /* practice: a tempo off the +4 grid lands on the goal, not past it */
+    {
+        Game g;
+        const Lesson& L = lessonOf("ONE PAD PULSE");
+        g.begin(&L, Mode::Practice);
+        g.setBpm(0, L.bpm + kGoalOver - 2);
+        double now = 0;
+        g.start(0.15);
+        loop(g, now, 3, 0.0, 1, [](uint32_t) {});
+        CHECK(std::lround(g.tempo.segFor(4).bpm) == L.bpm + kGoalOver);
+        CHECK(!std::strcmp(g.toast.a, "GOAL TEMPO"));
+    }
+
+    /* practice: the screen's redraw key changes with every scored rep, also once
+       LAST REPS is full and no rep is clean (50 % and 0 % in turn) */
+    {
+        Game g;
+        g.begin(&lessonOf("ONE PAD PULSE"), Mode::Practice);
+        double now = 0;
+        g.start(0.15);
+        int scored = 0, stale = 0;
+        loop(g, now, 13, 0.060, 2, [&](uint32_t before) {   // 60 ms late: GOOD, half credit
+            ++scored;
+            if (g.chromeKey(now) == before) ++stale;
+            CHECK(g.clean == 0);
+        });
+        CHECK(scored == 13 && g.nLast == 8);
+        CHECK(stale == 0);
+        CHECK(std::fabs(g.last[7].acc - 0.5f) < 1e-6f && g.last[6].acc == 0.0f);
     }
 
     /* progress: unlocks, round trip, streak */
