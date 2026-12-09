@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Host test of REPS' game, lessons and progress (no LVGL, no board):
-//   c++ -std=c++17 -O1 -Wall -Wextra -Werror -I src tests/test_game.cpp \
+//   c++ -std=c++17 -O1 -Wall -Wextra -Werror -I src tests/test_game.cpp
 //       src/RepsGame.cpp src/RepsLessons.cpp src/RepsProgress.cpp -o /tmp/reps_test && /tmp/reps_test
+// (one command; no backslash here, it would continue the comment)
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "RepsGame.hpp"
 #include "RepsProgress.hpp"
@@ -176,6 +178,50 @@ int main()
         CHECK(q.today(-1) == 20002 && q.today(30000) == 30000);
         CHECK(Progress::weekday(0) == 3);       // 1970-01-01 was a Thursday
         CHECK(Progress::weekday(20430) == 0);   // 2025-12-08 is a Monday
+    }
+
+    /* progress: a long streak survives the card. The days line holds up to 60
+       days, 6 characters each: more than any line buffer in parse(). */
+    {
+        for (int n : {32, 33, 34, 40, 60, 75}) {
+            Progress p;
+            for (int i = 0; i < n; ++i) p.addRep(20700 + i);
+            p.record(0, 0, 3, 0.97f);
+            const int32_t last = 20700 + n - 1;
+            const int want = n < 60 ? n : 60;
+            CHECK(p.streak(last) == want);
+            Progress q;
+            q.parse(p.serialize().c_str());
+            CHECK(q.streak(last) == want);
+            CHECK(q.practised(last) && q.practised(last - want + 1) && !q.practised(last - want));
+            CHECK(q.stars(0, 0) == 3);   // the lines after the days line are still read
+            CHECK(q.serialize() == p.serialize());
+        }
+
+        /* A card 0.1.0 wrote after it cut the line: 32 days, then " 20", the
+           head of the 33rd. That is no day: it is dropped, not saved again. */
+        Progress p;
+        for (int i = 0; i < 32; ++i) p.addRep(20700 + i);
+        std::string cut = p.serialize();
+        const size_t days = cut.find("\ndays ");
+        CHECK(days != std::string::npos);
+        cut.insert(cut.find('\n', days + 1), " 20");
+        Progress q;
+        q.parse(cut.c_str());
+        CHECK(q.streak(20731) == 32 && !q.practised(20));
+        CHECK(q.serialize() == p.serialize());
+        q.addRep(20732);
+        q.addRep(20733);
+        Progress r;
+        r.parse(q.serialize().c_str());
+        CHECK(r.streak(20733) == 34);
+
+        /* More days than fit (a file edited by hand): the newest 60 stay. */
+        std::string many = "REPS 1\ndays";
+        for (int i = 0; i < 70; ++i) many += " " + std::to_string(20700 + i);
+        Progress m;
+        m.parse(many.c_str());   // no newline at the end either
+        CHECK(m.streak(20769) == 60 && !m.practised(20709));
     }
 
     if (s_fail) {

@@ -57,9 +57,16 @@ public:
     static int weekday(int32_t day) { return (int)(((day % 7) + 7 + 3) % 7); }
 
 private:
+    static constexpr int kMaxDays = 60;
+
+    /// Adds a day at the end; the oldest goes when there are kMaxDays.
+    void pushDay(int32_t day);
+    /// The days of a "days" line, [p, end) after the word.
+    void parseDays(const char* p, const char* end);
+
     uint8_t stars_[kCourseCount][kMaxLessons];
     uint16_t best_[kCourseCount][kMaxLessons];
-    int32_t days_[60];
+    int32_t days_[kMaxDays];
     int nDays_ = 0;
     int32_t todayDay_ = -1;
     uint16_t todayReps_ = 0;

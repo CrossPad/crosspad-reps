@@ -13,7 +13,6 @@
 #include "RepsProgress.hpp"
 
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 
 namespace reps {
@@ -94,12 +93,16 @@ void Progress::addRep(int32_t today)
         todayReps_ = 0;
     }
     if (todayReps_ < 65535) ++todayReps_;
-    if (practised(today)) return;
-    if (nDays_ == 60) {
-        std::memmove(days_, days_ + 1, sizeof days_[0] * 59);
-        nDays_ = 59;
+    if (!practised(today)) pushDay(today);
+}
+
+void Progress::pushDay(int32_t day)
+{
+    if (nDays_ == kMaxDays) {
+        std::memmove(days_, days_ + 1, sizeof days_[0] * (kMaxDays - 1));
+        nDays_ = kMaxDays - 1;
     }
-    days_[nDays_++] = today;
+    days_[nDays_++] = day;
 }
 
 bool Progress::practised(int32_t day) const
@@ -159,6 +162,24 @@ std::string Progress::serialize() const
     return s;
 }
 
+void Progress::parseDays(const char* p, const char* end)
+{
+    nDays_ = 0;
+    for (;;) {
+        while (p < end && (*p == ' ' || *p == '\r')) ++p;
+        if (p == end || *p < '0' || *p > '9') return;
+        long d = 0;
+        int digits = 0;
+        for (; p < end && *p >= '0' && *p <= '9'; ++p, ++digits)
+            if (d < 100000000L) d = d * 10 + (*p - '0');
+        // 0.1.0 cut this line at 199 characters and saved the head of the day
+        // it cut (" 20") as a day. The clock gives five digits (2024 is day
+        // 19723) and a board with no clock counts on day 0: one to four
+        // digits are such a head, not a day.
+        if (d == 0 || digits >= 5) pushDay((int32_t)d);
+    }
+}
+
 void Progress::parse(const char* text)
 {
     if (!text || std::strncmp(text, "REPS 1\n", 7) != 0) return;
@@ -167,6 +188,13 @@ void Progress::parse(const char* text)
     while (*p) {
         const char* e = std::strchr(p, '\n');
         const size_t n = e ? (size_t)(e - p) : std::strlen(p);
+        // The days line is longer than line[] (60 days = 364 characters) and
+        // its newest days are at the end: it is read where it stands.
+        if (std::strncmp(p, "days", 4) == 0) {
+            parseDays(p + 4, p + n);
+            p += n + (e ? 1 : 0);
+            continue;
+        }
         const size_t k = n < sizeof line - 1 ? n : sizeof line - 1;
         std::memcpy(line, p, k);
         line[k] = '\0';
@@ -180,16 +208,6 @@ void Progress::parse(const char* text)
             if (std::sscanf(line + 6, "%ld %u", &d, &r) == 2) {
                 todayDay_ = (int32_t)d;
                 todayReps_ = (uint16_t)r;
-            }
-        } else if (std::strncmp(line, "days", 4) == 0) {
-            nDays_ = 0;
-            char* q = line + 4;
-            while (*q && nDays_ < 60) {
-                char* end;
-                const long d = std::strtol(q, &end, 10);
-                if (end == q) break;
-                days_[nDays_++] = (int32_t)d;
-                q = end;
             }
         } else if (std::strncmp(line, "L ", 2) == 0) {
             unsigned st = 0, b = 0;
