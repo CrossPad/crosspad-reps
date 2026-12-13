@@ -73,7 +73,7 @@ void Game::begin(const Lesson* l, Mode m)
     for (double& f : flash) f = -1e9;
     for (RepJ& j : j_) j.rep = INT32_MIN;
     pendBpm_ = 0;
-    finished_ = 0;
+    played_ = 0;
 }
 
 void Game::start(double at)
@@ -127,10 +127,10 @@ uint32_t Game::chromeKey(double now) const
     return h;
 }
 
-int Game::takeFinishedReps()
+int Game::takePlayedReps()
 {
-    const int n = finished_;
-    finished_ = 0;
+    const int n = played_;
+    played_ = 0;
     return n;
 }
 
@@ -235,7 +235,7 @@ void Game::finalize(double now)
         const bool cl = m == 0 && acc >= 0.9f;
         final = r;
         ++repN;
-        ++finished_;
+        if (p + g) ++played_;
         if (nLast == 8) {
             for (int i = 1; i < 8; ++i) last[i - 1] = last[i];
             nLast = 7;

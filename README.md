@@ -21,8 +21,10 @@ clean reps in practice and gives 1-3 stars for a scored run of four reps.
 - **Pads** light up to half a second before their next note and play a
   built-in synthesised kit (kick, snare, hats, clap, rim, snap, shaker, three
   toms, perc, crash, ride, bell, FX), so no samples are needed.
-- **Today / streak:** every finished rep counts towards 40 a day; the streak
-  is the run of days practised. Progress lives in
+- **Today / streak:** every rep you played counts towards 40 a day, in
+  Practice and in Play; the streak is the run of days practised. A rep is
+  played when at least one of its notes was hit in time (PERFECT or GOOD), so
+  a loop left running by itself earns nothing. Progress lives in
   `/sdcard/crosspad/reps/progress.txt`, keyed by course and lesson name. The
   date comes from the board's clock, which the host's hub sets; without it the
   last day seen stands in for today.
