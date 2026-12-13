@@ -110,7 +110,7 @@ int main()
         CHECK(g.nPlay == 4);
         for (int i = 0; i < 4; ++i) CHECK(std::fabs(g.playAcc[i] - 1.0f) < 1e-6f);
         CHECK(g.counts[0] == 4 * 6 && g.counts[1] == 0 && g.counts[2] == 0);
-        CHECK(g.takeFinishedReps() == 4);
+        CHECK(g.takePlayedReps() == 4);
     }
 
     /* nothing played: four reps of misses */
@@ -123,6 +123,118 @@ int main()
         CHECK(g.done());
         for (int i = 0; i < 4; ++i) CHECK(g.playAcc[i] == 0.0f);
         CHECK(g.counts[2] == 4 * 4);
+        CHECK(g.takePlayedReps() == 0);
+    }
+
+    /* Today's reps, the week and the streak are fed by takePlayedReps(): a
+       rep is played when at least one of its notes was hit in time (PERFECT
+       or GOOD). The loop running by itself earns nothing. */
+    {
+        const int32_t day = 20800;
+        auto book = [&](Game& g, Progress& p) {   // what RepsUi's uiTick() does
+            const int n = g.takePlayedReps();
+            for (int i = 0; i < n; ++i) p.addRep(day);
+            return n;
+        };
+
+        /* Practice left alone for six reps: the rep number runs on, nothing is booked. */
+        {
+            Game g;
+            Progress p;
+            g.begin(&kCourses[0].lessons[0], Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            int booked = 0;
+            while (g.repN < 6 && now < 60) {
+                now += 0.005;
+                g.tick(now);
+                booked += book(g, p);
+            }
+            CHECK(g.repN == 6);
+            CHECK(booked == 0);
+            CHECK(p.repsOn(day) == 0 && !p.practised(day) && p.streak(day) == 0);
+        }
+
+        /* Every second rep played (GOOD, 60 ms late): those three count, and
+           each is booked in the tick that scored it. */
+        {
+            Game g;
+            Progress p;
+            g.begin(&kCourses[0].lessons[0], Mode::Practice);
+            g.autoTempo = false;
+            double now = 0;
+            g.start(0.15);
+            int booked = 0, ticksWithTwo = 0;
+            loop(g, now, 6, 0.060, 2, [&](uint32_t) {
+                const int n = book(g, p);
+                booked += n;
+                ticksWithTwo += n > 1;
+            });
+            CHECK(booked == 3 && ticksWithTwo == 0);
+            CHECK(p.repsOn(day) == 3 && p.practised(day) && p.streak(day) == 1);
+        }
+
+        /* One note of the bar landed, the rest missed: the rep counts. */
+        {
+            Game g;
+            const Lesson& L = lessonOf("BACKBEAT");
+            g.begin(&L, Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            int lane = 0, step = 0;
+            while (!L.lanes[lane].hit(step)) ++step;
+            const double tn = g.tempo.noteT(0, step);
+            settle(g, now, tn - 0.005);
+            g.hit(lane, tn + 0.090);
+            settle(g, now, g.tempo.repStart(1) + 0.2);
+            CHECK(g.repN == 1 && g.last[0].acc > 0.0f && !g.last[0].clean);
+            CHECK(g.takePlayedReps() == 1);
+        }
+
+        /* Pads hit, but never near a note (all EXTRA): not played. */
+        {
+            Game g;
+            const Lesson& L = kCourses[0].lessons[0];
+            g.begin(&L, Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            int extras = 0;
+            for (int s = 0; s + 1 < kSteps; ++s) {
+                // Half-way between two sixteenths, where no note within 100 ms is.
+                const double t = (g.tempo.noteT(0, s) + g.tempo.noteT(0, s + 1)) / 2;
+                bool near = false;
+                for (int k = 0; k < kSteps; ++k)
+                    if (L.lanes[0].hit(k) && std::fabs(t - g.tempo.noteT(0, k)) <= Game::kGood + 0.005) near = true;
+                if (near) continue;
+                settle(g, now, t);
+                g.hit(0, t);
+                CHECK(g.lastHit.q == Q::Extra);
+                ++extras;
+            }
+            CHECK(extras > 0);
+            settle(g, now, g.tempo.repStart(1) + 0.2);
+            CHECK(g.repN == 1);
+            CHECK(g.takePlayedReps() == 0);
+        }
+
+        /* A note of the next rep hit early, before its bar line, belongs to
+           that rep: the empty rep before it stays empty. */
+        {
+            Game g;
+            const Lesson& L = kCourses[0].lessons[0];
+            CHECK(L.lanes[0].hit(0));
+            g.begin(&L, Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            const double t = g.tempo.noteT(1, 0) - 0.030;
+            settle(g, now, t);
+            g.hit(0, t);
+            CHECK(g.lastHit.q == Q::Perfect);
+            settle(g, now, g.tempo.repStart(1) + 0.2);
+            CHECK(g.repN == 1 && g.takePlayedReps() == 0);
+            settle(g, now, g.tempo.repStart(2) + 0.2);
+            CHECK(g.repN == 2 && g.takePlayedReps() == 1);
+        }
     }
 
     /* 60 ms late = GOOD (half credit), 30 ms early = PERFECT */

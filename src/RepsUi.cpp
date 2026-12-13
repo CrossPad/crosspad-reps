@@ -1301,7 +1301,7 @@ void uiTick()
         Game& G = S.game;
         const double t = audioNow();
         G.tick(t);
-        int reps = G.takeFinishedReps();
+        int reps = G.takePlayedReps();
         if (reps) {
             const int32_t day = today();
             while (reps--) prog().addRep(day);

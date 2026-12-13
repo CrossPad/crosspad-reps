@@ -62,8 +62,11 @@ public:
     /// Misses, finished reps, AUTO tempo; call every frame.
     void tick(double now);
 
-    /// Reps finished since the last call (for the daily goal).
-    int takeFinishedReps();
+    /// Reps played since the last call, for the daily goal and the streak: a
+    /// scored rep with at least one PERFECT or GOOD hit. A rep nobody played
+    /// (every note missed, or pads hit only away from the notes) still gets
+    /// its number and its place in LAST REPS, but is not counted here.
+    int takePlayedReps();
     /// Play mode: all four reps are in.
     bool done() const { return done_; }
 
@@ -111,7 +114,7 @@ private:
     bool playing_ = false;
     bool done_ = false;
     int pendBpm_ = 0;
-    int finished_ = 0;
+    int played_ = 0;
 };
 
 } // namespace reps
