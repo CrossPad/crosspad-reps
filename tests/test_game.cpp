@@ -57,6 +57,31 @@ static void settle(Game& g, double& now, double until)
     }
 }
 
+/// Runs @p g in 5 ms ticks until @p reps reps are scored, hitting every note
+/// of every @p nth rep at its time + @p off. @p onRep is called in the tick
+/// that scored a rep, with the redraw key from just before that tick.
+template <class F>
+static void loop(Game& g, double& now, int reps, double off, int nth, F onRep)
+{
+    const Lesson& L = *g.lesson;
+    while (g.repN < reps && now < 600) {
+        now += 0.005;
+        const int r0 = g.tempo.repAt(now);
+        for (int r = r0 - 1; r <= r0; ++r) {
+            if (r < 0 || r <= g.final || r % nth) continue;
+            for (int l = 0; l < L.nLanes; ++l)
+                for (int s = 0; s < kSteps; ++s) {
+                    const double tn = g.tempo.noteT(r, s) + off;
+                    if (L.lanes[l].hit(s) && g.judged(r, l, s) == Q::None && tn <= now) g.hit(l, tn);
+                }
+        }
+        const uint32_t before = g.chromeKey(now);
+        const int n0 = g.repN;
+        g.tick(now);
+        if (g.repN != n0) onRep(before);
+    }
+}
+
 int main()
 {
     /* the content */
@@ -85,7 +110,7 @@ int main()
         CHECK(g.nPlay == 4);
         for (int i = 0; i < 4; ++i) CHECK(std::fabs(g.playAcc[i] - 1.0f) < 1e-6f);
         CHECK(g.counts[0] == 4 * 6 && g.counts[1] == 0 && g.counts[2] == 0);
-        CHECK(g.takeFinishedReps() == 4);
+        CHECK(g.takePlayedReps() == 4);
     }
 
     /* nothing played: four reps of misses */
@@ -98,6 +123,118 @@ int main()
         CHECK(g.done());
         for (int i = 0; i < 4; ++i) CHECK(g.playAcc[i] == 0.0f);
         CHECK(g.counts[2] == 4 * 4);
+        CHECK(g.takePlayedReps() == 0);
+    }
+
+    /* Today's reps, the week and the streak are fed by takePlayedReps(): a
+       rep is played when at least one of its notes was hit in time (PERFECT
+       or GOOD). The loop running by itself earns nothing. */
+    {
+        const int32_t day = 20800;
+        auto book = [&](Game& g, Progress& p) {   // what RepsUi's uiTick() does
+            const int n = g.takePlayedReps();
+            for (int i = 0; i < n; ++i) p.addRep(day);
+            return n;
+        };
+
+        /* Practice left alone for six reps: the rep number runs on, nothing is booked. */
+        {
+            Game g;
+            Progress p;
+            g.begin(&kCourses[0].lessons[0], Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            int booked = 0;
+            while (g.repN < 6 && now < 60) {
+                now += 0.005;
+                g.tick(now);
+                booked += book(g, p);
+            }
+            CHECK(g.repN == 6);
+            CHECK(booked == 0);
+            CHECK(p.repsOn(day) == 0 && !p.practised(day) && p.streak(day) == 0);
+        }
+
+        /* Every second rep played (GOOD, 60 ms late): those three count, and
+           each is booked in the tick that scored it. */
+        {
+            Game g;
+            Progress p;
+            g.begin(&kCourses[0].lessons[0], Mode::Practice);
+            g.autoTempo = false;
+            double now = 0;
+            g.start(0.15);
+            int booked = 0, ticksWithTwo = 0;
+            loop(g, now, 6, 0.060, 2, [&](uint32_t) {
+                const int n = book(g, p);
+                booked += n;
+                ticksWithTwo += n > 1;
+            });
+            CHECK(booked == 3 && ticksWithTwo == 0);
+            CHECK(p.repsOn(day) == 3 && p.practised(day) && p.streak(day) == 1);
+        }
+
+        /* One note of the bar landed, the rest missed: the rep counts. */
+        {
+            Game g;
+            const Lesson& L = lessonOf("BACKBEAT");
+            g.begin(&L, Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            int lane = 0, step = 0;
+            while (!L.lanes[lane].hit(step)) ++step;
+            const double tn = g.tempo.noteT(0, step);
+            settle(g, now, tn - 0.005);
+            g.hit(lane, tn + 0.090);
+            settle(g, now, g.tempo.repStart(1) + 0.2);
+            CHECK(g.repN == 1 && g.last[0].acc > 0.0f && !g.last[0].clean);
+            CHECK(g.takePlayedReps() == 1);
+        }
+
+        /* Pads hit, but never near a note (all EXTRA): not played. */
+        {
+            Game g;
+            const Lesson& L = kCourses[0].lessons[0];
+            g.begin(&L, Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            int extras = 0;
+            for (int s = 0; s + 1 < kSteps; ++s) {
+                // Half-way between two sixteenths, where no note within 100 ms is.
+                const double t = (g.tempo.noteT(0, s) + g.tempo.noteT(0, s + 1)) / 2;
+                bool near = false;
+                for (int k = 0; k < kSteps; ++k)
+                    if (L.lanes[0].hit(k) && std::fabs(t - g.tempo.noteT(0, k)) <= Game::kGood + 0.005) near = true;
+                if (near) continue;
+                settle(g, now, t);
+                g.hit(0, t);
+                CHECK(g.lastHit.q == Q::Extra);
+                ++extras;
+            }
+            CHECK(extras > 0);
+            settle(g, now, g.tempo.repStart(1) + 0.2);
+            CHECK(g.repN == 1);
+            CHECK(g.takePlayedReps() == 0);
+        }
+
+        /* A note of the next rep hit early, before its bar line, belongs to
+           that rep: the empty rep before it stays empty. */
+        {
+            Game g;
+            const Lesson& L = kCourses[0].lessons[0];
+            CHECK(L.lanes[0].hit(0));
+            g.begin(&L, Mode::Practice);
+            double now = 0;
+            g.start(0.15);
+            const double t = g.tempo.noteT(1, 0) - 0.030;
+            settle(g, now, t);
+            g.hit(0, t);
+            CHECK(g.lastHit.q == Q::Perfect);
+            settle(g, now, g.tempo.repStart(1) + 0.2);
+            CHECK(g.repN == 1 && g.takePlayedReps() == 0);
+            settle(g, now, g.tempo.repStart(2) + 0.2);
+            CHECK(g.repN == 2 && g.takePlayedReps() == 1);
+        }
     }
 
     /* 60 ms late = GOOD (half credit), 30 ms early = PERFECT */
@@ -151,6 +288,66 @@ int main()
         const int r0 = g.tempo.repAt(now);
         g.setBpm(now, 120);
         CHECK(g.tempo.segFor(r0 + 1).bpm == 120.0f && g.tempo.segFor(r0).bpm != 120.0f);
+    }
+
+    /* practice: AUTO ends at the lesson's tempo + kGoalOver and says GOAL TEMPO once;
+       every rep after that is still announced */
+    {
+        Game g;
+        const Lesson& L = lessonOf("ONE PAD PULSE");
+        g.begin(&L, Mode::Practice);
+        double now = 0;
+        g.start(0.15);
+        int top = 0, goalToasts = 0, silent = 0;
+        double said = g.toast.t;
+        loop(g, now, 24, 0.0, 1, [&](uint32_t) {
+            CHECK(g.last[g.nLast - 1].clean);
+            const int bpm = (int)std::lround(g.tempo.segFor(g.final + 2).bpm);
+            if (bpm > top) top = bpm;
+            if (!g.toast.on || g.toast.t == said) ++silent;
+            else if (!std::strcmp(g.toast.a, "GOAL TEMPO")) ++goalToasts;
+            said = g.toast.t;
+        });
+        CHECK(g.repN == 24);
+        CHECK(top == L.bpm + kGoalOver);
+        CHECK(goalToasts == 1);
+        CHECK(silent == 0);
+        CHECK(!std::strcmp(g.toast.a, "REP 24"));
+        /* above the goal by the learner's own +4: AUTO leaves the tempo alone */
+        g.setBpm(now, top + 4);
+        loop(g, now, 30, 0.0, 1, [](uint32_t) {});
+        CHECK(std::lround(g.tempo.segFor(g.final + 2).bpm) == top + 4);
+    }
+
+    /* practice: a tempo off the +4 grid lands on the goal, not past it */
+    {
+        Game g;
+        const Lesson& L = lessonOf("ONE PAD PULSE");
+        g.begin(&L, Mode::Practice);
+        g.setBpm(0, L.bpm + kGoalOver - 2);
+        double now = 0;
+        g.start(0.15);
+        loop(g, now, 3, 0.0, 1, [](uint32_t) {});
+        CHECK(std::lround(g.tempo.segFor(4).bpm) == L.bpm + kGoalOver);
+        CHECK(!std::strcmp(g.toast.a, "GOAL TEMPO"));
+    }
+
+    /* practice: the screen's redraw key changes with every scored rep, also once
+       LAST REPS is full and no rep is clean (50 % and 0 % in turn) */
+    {
+        Game g;
+        g.begin(&lessonOf("ONE PAD PULSE"), Mode::Practice);
+        double now = 0;
+        g.start(0.15);
+        int scored = 0, stale = 0;
+        loop(g, now, 13, 0.060, 2, [&](uint32_t before) {   // 60 ms late: GOOD, half credit
+            ++scored;
+            if (g.chromeKey(now) == before) ++stale;
+            CHECK(g.clean == 0);
+        });
+        CHECK(scored == 13 && g.nLast == 8);
+        CHECK(stale == 0);
+        CHECK(std::fabs(g.last[7].acc - 0.5f) < 1e-6f && g.last[6].acc == 0.0f);
     }
 
     /* progress: unlocks, round trip, streak */

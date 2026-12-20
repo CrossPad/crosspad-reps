@@ -73,7 +73,7 @@ void Game::begin(const Lesson* l, Mode m)
     for (double& f : flash) f = -1e9;
     for (RepJ& j : j_) j.rep = INT32_MIN;
     pendBpm_ = 0;
-    finished_ = 0;
+    played_ = 0;
 }
 
 void Game::start(double at)
@@ -112,10 +112,25 @@ int Game::bpmShown(double now) const
     return pendBpm_ ? pendBpm_ : lesson->bpm;
 }
 
-int Game::takeFinishedReps()
+uint32_t Game::chromeKey(double now) const
 {
-    const int n = finished_;
-    finished_ = 0;
+    uint32_t h = 2166136261u;
+    auto mixIn = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+    const int r0 = playing_ ? tempo.repAt(now) : -1;
+    mixIn((uint32_t)bpmShown(now));
+    mixIn((uint32_t)(playing_ && r0 >= 0 ? repNumber(r0) : repN));
+    // repN, not nLast: the strip holds 8 reps, so its length stops changing
+    // at the eighth while its content moves on with every rep after it.
+    mixIn((uint32_t)repN);
+    mixIn((uint32_t)clean);
+    mixIn((uint32_t)demo | ((uint32_t)playing_ << 1) | ((uint32_t)autoTempo << 2));
+    return h;
+}
+
+int Game::takePlayedReps()
+{
+    const int n = played_;
+    played_ = 0;
     return n;
 }
 
@@ -220,7 +235,7 @@ void Game::finalize(double now)
         const bool cl = m == 0 && acc >= 0.9f;
         final = r;
         ++repN;
-        ++finished_;
+        if (p + g) ++played_;
         if (nLast == 8) {
             for (int i = 1; i < 8; ++i) last[i - 1] = last[i];
             nLast = 7;
@@ -248,14 +263,17 @@ void Game::finalize(double now)
         }
         if (cl && clean >= kCleanNeed && autoTempo) {
             clean = 0;
-            const int bpm = (int)std::lround(tempo.segFor(r + 1).bpm) + kTempoUp;
+            // AUTO ends at the lesson's tempo + kGoalOver; there, and above it
+            // (the learner's own +4), a clean rep is announced like any other.
+            const int cur = (int)std::lround(tempo.segFor(r + 1).bpm);
             const int goal = lesson->bpm + kGoalOver;
-            if (bpm <= goal + kTempoUp) {
+            if (cur < goal) {
+                const int bpm = cur + kTempoUp < goal ? cur + kTempoUp : goal;
                 tempo.change(r + 2, (float)bpm);
                 std::snprintf(b, sizeof b, "%d BPM \xC2\xB7 FROM REP %d", bpm, repN + 2);
                 say(bpm >= goal ? "GOAL TEMPO" : "TEMPO UP", b, kLime, now);
+                continue;
             }
-            continue;
         }
         std::snprintf(a, sizeof a, "REP %d", repN);
         if (cl) std::snprintf(b, sizeof b, "%d%% \xC2\xB7 CLEAN", (int)std::lround(acc * 100));

@@ -35,7 +35,7 @@ public:
     bool courseOpen(int c) const;
     bool lessonOpen(int c, int l) const;
 
-    /// One finished rep today (any mode).
+    /// One played rep today (any mode; see Game::takePlayedReps()).
     void addRep(int32_t today);
     int repsOn(int32_t day) const { return day == todayDay_ ? todayReps_ : 0; }
     bool practised(int32_t day) const;
