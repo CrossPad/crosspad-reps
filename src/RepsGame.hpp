@@ -62,8 +62,11 @@ public:
     /// Misses, finished reps, AUTO tempo; call every frame.
     void tick(double now);
 
-    /// Reps finished since the last call (for the daily goal).
-    int takeFinishedReps();
+    /// Reps played since the last call, for the daily goal and the streak: a
+    /// scored rep with at least one PERFECT or GOOD hit. A rep nobody played
+    /// (every note missed, or pads hit only away from the notes) still gets
+    /// its number and its place in LAST REPS, but is not counted here.
+    int takePlayedReps();
     /// Play mode: all four reps are in.
     bool done() const { return done_; }
 
@@ -71,6 +74,11 @@ public:
     Q judged(int rep, int lane, int step) const;
     /// The rep number the bar starting with rep @p r will become.
     int repNumber(int r) const { return repN + (r - final); }
+    /// A value that changes whenever something the Practice screen draws
+    /// outside its moving lanes changes: the tempo, the rep number, the clean
+    /// boxes, the LAST REPS strip, the DEMO / AUTO keys. The UI redraws the
+    /// whole screen when it does, and only the lanes otherwise.
+    uint32_t chromeKey(double now) const;
 
     const Lesson* lesson = nullptr;
     Mode mode = Mode::Practice;
@@ -106,7 +114,7 @@ private:
     bool playing_ = false;
     bool done_ = false;
     int pendBpm_ = 0;
-    int finished_ = 0;
+    int played_ = 0;
 };
 
 } // namespace reps
