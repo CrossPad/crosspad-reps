@@ -48,3 +48,9 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -I src tests/test_game.cpp \
 ```
 
 GPL-3.0-or-later.
+
+## Changelog
+
+- **0.1.2**: fix: LAST REPS follows every rep
+- **0.1.1**: fix: the streak survives a restart past 32 days
+- **0.1.0**: first version: finger-drumming lessons
