@@ -80,6 +80,58 @@ public:
     /// whole screen when it does, and only the lanes otherwise.
     uint32_t chromeKey(double now) const;
 
+    /// The run as bytes, for the same game drawn on a computer: hands every
+    /// field to @p io, which writes it down or puts another value in it
+    /// (RepsFeed.hpp). `lesson` is the caller's.
+    template <class Io>
+    void feed(Io& io)
+    {
+        io(mode);
+        io(playing_);
+        io(done_);
+        io(autoTempo);
+        io(demo);
+        io(pendBpm_);
+        io.count(tempo.n, Tempo::kMax);
+        for (int i = 0; i < tempo.n; ++i) {
+            io(tempo.seg[i].rep);
+            io(tempo.seg[i].t);
+            io(tempo.seg[i].bpm);
+        }
+        io(final);
+        io(repN);
+        io(clean);
+        io(streak);
+        io(best);
+        io.count(nLast, 8);
+        for (int i = 0; i < nLast; ++i) {
+            io(last[i].acc);
+            io(last[i].clean);
+        }
+        io(lastHit.q);
+        io(lastHit.d);
+        io(lastHit.t);
+        io(lastHit.lane);
+        io(toast.on);
+        if (toast.on) {
+            io(toast.a);
+            io(toast.b);
+            io(toast.color);
+            io(toast.t);
+        }
+        for (int l = 0; l < lesson->nLanes; ++l) io(flash[l]);
+        for (RepJ& j : j_) {
+            io(j.rep);
+            io(j.extra);
+            for (int l = 0; l < lesson->nLanes; ++l) {
+                uint32_t q = 0;   // two bits a step: None, Perfect, Good or Miss
+                for (int s = 0; s < kSteps; ++s) q |= (uint32_t)(j.q[l][s] & 3u) << (2 * s);
+                io(q);
+                for (int s = 0; s < kSteps; ++s) j.q[l][s] = (uint8_t)((q >> (2 * s)) & 3u);
+            }
+        }
+    }
+
     const Lesson* lesson = nullptr;
     Mode mode = Mode::Practice;
     Tempo tempo;

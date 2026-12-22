@@ -40,7 +40,9 @@ constexpr double kPadLatency = 0.003;
 
 lv_obj_t* uiCreate(lv_obj_t* parent, const UiHost& host);
 void uiDestroy();
-/// Every 16 ms: the game, the redraws.
+/// Every 16 ms: the game, the redraws, and the state for a computer that
+/// shows this CrossPad. On that computer: only the redraws, of the state that
+/// came; the pads, the encoder and the touches there do nothing.
 void uiTick();
 /// A pad (0..15) hit at audio time @p t (already latency-corrected).
 void uiPad(int pad, int vel, double t);
