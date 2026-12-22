@@ -87,20 +87,12 @@ double Drums::now() const
     const uint32_t rate = clockRate_.load(std::memory_order_acquire);
     const int64_t us = crosspad::getClock().getTimeUs();
     if (!rate) return us / 1e6;
-    uint64_t frame = 0;
-    int64_t at = 0;
-    for (int tries = 0; tries < 8; ++tries) {
-        const uint32_t s1 = clockSeq_.load(std::memory_order_acquire);
-        if (s1 & 1u) continue;
-        frame = clockFrame_;
-        at = clockUs_;
-        std::atomic_thread_fence(std::memory_order_acquire);
-        if (clockSeq_.load(std::memory_order_relaxed) == s1) break;
-    }
-    double ahead = (double)(us - at) * rate / 1e6;
+    Block b;
+    while (!clock_.tryRead(b)) {}   // the render is in the middle of a few stores
+    double ahead = (double)(us - b.us) * rate / 1e6;
     if (ahead < 0) ahead = 0;
     if (ahead > 4.0 * maxFrames_) ahead = 4.0 * maxFrames_;
-    return ((double)frame + ahead) / rate;
+    return ((double)b.frame + ahead) / rate;
 }
 
 /* ── pad hits ────────────────────────────────────────────────────────── */
@@ -139,18 +131,12 @@ bool Drums::popHit(Hit& h)
 
 /* ── the transport ───────────────────────────────────────────────────── */
 
-void Drums::setTransport(const Transport& t)
-{
-    trSeq_.fetch_add(1, std::memory_order_acq_rel);
-    std::atomic_thread_fence(std::memory_order_release);
-    tr_ = t;
-    std::atomic_thread_fence(std::memory_order_release);
-    trSeq_.fetch_add(1, std::memory_order_acq_rel);
-}
+void Drums::setTransport(const Transport& t) { tr_.write(t); }
 
 void Drums::stopTransport()
 {
-    Transport t = tr_;   // ours: only this thread writes it
+    Transport t;
+    tr_.tryRead(t);   // only this thread writes it: always whole
     t.running = false;
     setTransport(t);
 }
@@ -158,12 +144,8 @@ void Drums::stopTransport()
 /// The click and the demo notes that fall in this block, at their frame.
 void Drums::schedule(uint32_t frames)
 {
-    const uint32_t s1 = trSeq_.load(std::memory_order_acquire);
-    if (!(s1 & 1u)) {
-        Transport copy = tr_;
-        std::atomic_thread_fence(std::memory_order_acquire);
-        if (trSeq_.load(std::memory_order_relaxed) == s1) trRt_ = copy;
-    }
+    const uint32_t version = tr_.version();   // half written: at the next block
+    if (version != trVersion_ && tr_.tryRead(trRt_)) trVersion_ = version;
     const Transport& t = trRt_;
     if (!t.running || !t.tempo.n) return;
     const double t0 = (double)frame_ / rate_;
@@ -261,10 +243,7 @@ void Drums::mix(float* out, uint32_t frames)
 {
     if (rate_ <= 0) return;
 
-    clockSeq_.fetch_add(1, std::memory_order_acq_rel);
-    clockFrame_ = frame_;
-    clockUs_ = crosspad::getClock().getTimeUs();
-    clockSeq_.fetch_add(1, std::memory_order_release);
+    clock_.write({frame_, crosspad::getClock().getTimeUs()});
 
     Hit h;
     while (popHit(h)) trigger(h.voice, h.gain, 0);

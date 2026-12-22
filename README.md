@@ -54,6 +54,8 @@ c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined,float-cast
     src/RepsGame.cpp src/RepsLessons.cpp src/RepsProgress.cpp -o /tmp/reps_test && /tmp/reps_test
 ```
 
+The audio clock and the transport beside a running render: `tests/test_drums.cpp` (its first lines say how).
+
 GPL-3.0-or-later.
 
 ## Changelog
