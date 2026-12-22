@@ -176,7 +176,7 @@ void Progress::parseDays(const char* p, const char* end)
         // it cut (" 20") as a day. The clock gives five digits (2024 is day
         // 19723) and a board with no clock counts on day 0: one to four
         // digits are such a head, not a day.
-        if (d == 0 || digits >= 5) pushDay((int32_t)d);
+        if (d == 0 || (digits >= 5 && d <= kMaxDay)) pushDay((int32_t)d);
     }
 }
 
@@ -205,7 +205,7 @@ void Progress::parse(const char* text)
         } else if (std::strncmp(line, "today ", 6) == 0) {
             long d = 0;
             unsigned r = 0;
-            if (std::sscanf(line + 6, "%ld %u", &d, &r) == 2) {
+            if (std::sscanf(line + 6, "%ld %u", &d, &r) == 2 && d >= -1 && d <= kMaxDay) {
                 todayDay_ = (int32_t)d;
                 todayReps_ = (uint16_t)r;
             }

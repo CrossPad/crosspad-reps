@@ -7,6 +7,10 @@
  *        writer copies them out, a reader copies them in. Both sides are
  *        little-endian with IEEE floats, and feedId() tells two versions of
  *        REPS apart.
+ *
+ *        What a reader gets comes from another program, whatever that is: every
+ *        field is named with what it may be, and one that is not fails the
+ *        whole state (`ok`), which then is not shown. A writer checks nothing.
  */
 #pragma once
 
@@ -19,18 +23,28 @@
 
 namespace reps {
 
+/// The CrossPad's audio clock never gets here (3 years), nor a count of reps:
+/// what is computed from them stays far inside an int.
+constexpr double kMaxTime = 1e8;
+constexpr int kMaxReps = 1000000;
+
 struct FeedWriter {
     std::vector<uint8_t>& out;
     bool ok = true;
+    /// A number of any value.
     template <class T>
-    void operator()(T& v)
+    void any(T& v)
     {
-        static_assert(std::is_trivially_copyable<T>::value, "fields, one by one");
+        static_assert(std::is_arithmetic<T>::value || std::is_enum<T>::value, "fields, one by one");
         const uint8_t* p = reinterpret_cast<const uint8_t*>(&v);
         out.insert(out.end(), p, p + sizeof v);
     }
-    template <class T>
-    void count(T& n, int) { (*this)(n); }
+    /// A number, or an enum, from @p lo to @p hi.
+    template <class T, class L, class H>
+    void in(T& v, L, H) { any(v); }
+    void flag(bool& v) { any(v); }
+    template <size_t N>
+    void text(char (&s)[N]) { out.insert(out.end(), s, s + N); }
 };
 
 struct FeedReader {
@@ -38,20 +52,36 @@ struct FeedReader {
     const uint8_t* end;
     bool ok = true;
     template <class T>
-    void operator()(T& v)
+    void any(T& v) { take(&v, sizeof v); }
+    template <class T, class L, class H>
+    void in(T& v, L lo, H hi)
     {
-        if ((size_t)(end - p) < sizeof v) ok = false;
-        if (!ok) return;
-        std::memcpy(&v, p, sizeof v);
-        p += sizeof v;
+        T n = v;
+        any(n);
+        // Written so that a NaN is out of it too.
+        if (ok && n >= (T)lo && n <= (T)hi) v = n;
+        else ok = false;
     }
-    /// How many of something follow, at most @p max.
-    template <class T>
-    void count(T& n, int max)
+    void flag(bool& v)
     {
-        (*this)(n);
-        if (n > (T)max || (int)n < 0) ok = false;
-        if (!ok) n = 0;
+        uint8_t n = 0;   // a bool holding 7 is no bool
+        any(n);
+        v = n != 0;
+    }
+    template <size_t N>
+    void text(char (&s)[N])
+    {
+        take(s, N);
+        s[N - 1] = '\0';
+    }
+
+private:
+    void take(void* to, size_t n)
+    {
+        if ((size_t)(end - p) < n) ok = false;
+        if (!ok) return;
+        std::memcpy(to, p, n);
+        p += n;
     }
 };
 

@@ -1358,38 +1358,38 @@ constexpr char kStateMsg = 'S', kProgressMsg = 'P';
 /// What a state message starts with and what moves by itself: the kind, the
 /// id, the sender's lv_tick and audio time, the scroll of a list on its way.
 constexpr size_t kFeedHead = 1 + 4 + 4 + 8 + 4;
+constexpr float kFeedScroll = 4096;   // either way: a list is dragged past its ends too
 
 /// Everything else the screens draw from.
 template <class Io>
 void feed(Io& io, State& s, int32_t& day)
 {
-    io(s.scr);
-    io(s.sel);
-    io(s.ci);
-    io(s.li);
-    if (s.scr >= Scr::Count || s.ci < 0 || s.ci >= kCourseCount || s.li < 0 || s.li >= kCourses[s.ci].n) io.ok = false;
+    io.in(s.scr, Scr::Home, Scr::Results);
+    io.in(s.ci, 0, kCourseCount - 1);
     if (!io.ok) return;
-    io(day);
-    io(s.scrollT);
-    io(s.drag);
-    io(s.full);
-    io(s.listenT);
-    io(s.toast.on);
+    io.in(s.li, 0, kCourses[s.ci].n - 1);
+    io.in(s.sel, 0, s.scr == Scr::Courses ? kCourseCount - 1 : s.scr == Scr::Lessons ? kCourses[s.ci].n - 1 : 2);
+    io.in(day, -1, Progress::kMaxDay);
+    io.in(s.scrollT, -kFeedScroll, kFeedScroll);
+    io.flag(s.drag);
+    io.flag(s.full);
+    io.in(s.listenT, -1, kMaxTime);
+    io.flag(s.toast.on);
     if (s.toast.on) {
-        io(s.toast.a);
-        io(s.toast.b);
-        io(s.toast.color);
-        io(s.toast.at);
+        io.text(s.toast.a);
+        io.text(s.toast.b);
+        io.any(s.toast.color);
+        io.any(s.toast.at);
     }
     if (s.scr == Scr::Results) {
-        io(s.res.acc);
-        io(s.res.stars);
-        io(s.res.newBest);
-        io(s.res.pa);
-        io(s.res.pc);
-        io(s.resAt);
+        io.in(s.res.acc, 0, 1);
+        io.in(s.res.stars, 0, 3);
+        io.flag(s.res.newBest);
+        for (float& a : s.res.pa) io.in(a, 0, 1);
+        for (uint16_t& n : s.res.pc) io.any(n);
+        io.any(s.resAt);
     }
-    if (s.scr == Scr::Play) {
+    if (io.ok && s.scr == Scr::Play) {
         s.game.lesson = &kCourses[s.ci].lessons[s.li];
         s.game.feed(io);
     }
@@ -1410,8 +1410,8 @@ void feedOut()
         const std::string text = prog().serialize();
         msg.clear();
         FeedWriter w{msg};
-        w(kind);
-        w(id);
+        w.any(kind);
+        w.any(id);
         msg.insert(msg.end(), text.begin(), text.end());
         if (!app_feed::send(kFeedApp, msg.data(), msg.size())) return;   // the queue is full: the next tick
         S.progressMoved = false;
@@ -1421,11 +1421,11 @@ void feedOut()
     int32_t day = clockDay();
     msg.clear();
     FeedWriter w{msg};
-    w(kind);
-    w(id);
-    w(tick);
-    w(t);
-    w(S.scroll);
+    w.any(kind);
+    w.any(id);
+    w.any(tick);
+    w.any(t);
+    w.any(S.scroll);
     feed(w, S, day);
     const bool moved = msg.size() != sent.size() ||
                        std::memcmp(msg.data() + kFeedHead, sent.data() + kFeedHead, msg.size() - kFeedHead) != 0;
@@ -1443,8 +1443,8 @@ void feedIn(const uint8_t* data, size_t len, uint32_t tick)
     FeedReader r{data, data + len};
     char kind = 0;
     uint32_t id = 0, theirs = 0;
-    r(kind);
-    r(id);
+    r.any(kind);
+    r.any(id);
     if (!r.ok) return;
     if (id != feedId()) {
         V.view = View::Other;
@@ -1461,10 +1461,10 @@ void feedIn(const uint8_t* data, size_t len, uint32_t tick)
     double t = 0;
     float scroll = 0;
     int32_t day = -1;
-    r(theirs);
-    r(t);
-    r(scroll);
-    feed(r, s, day);
+    r.any(theirs);
+    r.in(t, -1, kMaxTime);
+    r.in(scroll, -kFeedScroll, kFeedScroll);
+    if (r.ok) feed(r, s, day);
     if (kind != kStateMsg || !r.ok) return;
     s.toast.at += tick - theirs;
     s.resAt += tick - theirs;

@@ -46,10 +46,11 @@ The screens follow `LVGL PROTO/design_handoff_reps_lessons`;
 idf.py -B build_v2_reps -DSDKCONFIG=sdkconfig.v2 -DCROSSPAD_FW_KIT=reps build
 ```
 
-Host test (game, lessons, progress):
+Host test (game, lessons, progress, the state for a computer):
 
 ```
-c++ -std=c++17 -O1 -Wall -Wextra -Werror -I src tests/test_game.cpp \
+c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined,float-cast-overflow \
+    -fno-sanitize-recover=all -I src tests/test_game.cpp \
     src/RepsGame.cpp src/RepsLessons.cpp src/RepsProgress.cpp -o /tmp/reps_test && /tmp/reps_test
 ```
 
