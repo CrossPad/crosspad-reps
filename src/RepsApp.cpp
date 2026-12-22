@@ -38,6 +38,7 @@
 #include "crosspad/platform/IFileSystem.hpp"
 #include "crosspad/platform/PlatformServices.hpp"
 #include "crosspad-gui/components/app_icon.h"
+#include "crosspad-gui/components/nav_group.h"
 #include "crosspad-gui/components/power_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
 #include "crosspad-gui/design/cp_scale.h"
@@ -223,13 +224,10 @@ void offerLeave()
 lv_timer_t* s_tick = nullptr;
 lv_timer_t* s_leds = nullptr;
 lv_group_t* s_group = nullptr;
-lv_group_t* s_prevGroup = nullptr;
 lv_obj_t* s_input = nullptr;
 uint32_t s_backToken = 0;
 uint32_t s_padColor[16];
 bool s_longPressed = false;
-
-lv_indev_t* navEncoder() { return crosspad_gui::getGuiPlatform().getNavigationEncoder(); }
 
 void tick(lv_timer_t*)
 {
@@ -307,16 +305,12 @@ lv_obj_t* lv_CreateReps(lv_obj_t* parent, App* app)
     s_input = lv_obj_create(root);
     lv_obj_remove_style_all(s_input);
     lv_obj_set_size(s_input, 1, 1);
-    s_group = lv_group_create();
+    s_group = crosspad_gui::nav_group_open();
     lv_group_add_obj(s_group, s_input);
     lv_obj_add_event_cb(s_input, onEncoder, static_cast<lv_event_code_t>(LV_EVENT_KEY | LV_EVENT_PREPROCESS), nullptr);
     lv_obj_add_event_cb(s_input, onEncoder, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(s_input, onEncoder, LV_EVENT_LONG_PRESSED, nullptr);
     lv_obj_add_event_cb(s_input, onEncoder, LV_EVENT_RELEASED, nullptr);
-    if (lv_indev_t* nav = navEncoder()) {
-        s_prevGroup = lv_indev_get_group(nav);
-        lv_indev_set_group(nav, s_group);
-    }
     lv_group_focus_obj(s_input);
     lv_group_set_editing(s_group, true);
     s_backToken = crosspad_gui::ui_back_push(onPowerBack, nullptr);
@@ -344,11 +338,7 @@ void lv_DestroyReps(lv_obj_t* root)
     }
     crosspad_gui::ui_back_remove(s_backToken);
     s_backToken = 0;
-    if (lv_indev_t* nav = navEncoder()) lv_indev_restore_group(nav, s_prevGroup);
-    if (s_group) {
-        lv_group_delete_deferred(s_group);
-        s_group = nullptr;
-    }
+    crosspad_gui::nav_group_close(s_group);
     s_input = nullptr;
     if (root) lv_obj_delete_async(root);
 }
