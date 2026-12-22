@@ -10,6 +10,7 @@
 
 #include <cstdint>
 
+#include "RepsFeed.hpp"
 #include "RepsLessons.hpp"
 #include "RepsTiming.hpp"
 
@@ -79,6 +80,59 @@ public:
     /// boxes, the LAST REPS strip, the DEMO / AUTO keys. The UI redraws the
     /// whole screen when it does, and only the lanes otherwise.
     uint32_t chromeKey(double now) const;
+
+    /// The run as bytes, for the same game drawn on a computer: hands every
+    /// field to @p io, which writes it down or reads another value into it
+    /// (RepsFeed.hpp). `lesson` is the caller's.
+    template <class Io>
+    void feed(Io& io)
+    {
+        io.in(mode, Mode::Practice, Mode::Play);
+        io.flag(playing_);
+        io.flag(done_);
+        io.flag(autoTempo);
+        io.flag(demo);
+        io.in(pendBpm_, 0, 2 * kMaxBpm);
+        io.in(tempo.n, 0, (int)Tempo::kMax);
+        if (playing_ && !tempo.n) io.ok = false;   // a run has a tempo: everything divides by it
+        for (int i = 0; io.ok && i < tempo.n; ++i) {
+            io.in(tempo.seg[i].rep, -1, kMaxReps);
+            io.in(tempo.seg[i].t, -1.0, kMaxTime);
+            io.in(tempo.seg[i].bpm, 1, 2 * kMaxBpm);
+        }
+        io.in(final, -1, kMaxReps);
+        io.in(repN, 0, kMaxReps);
+        io.in(clean, 0, kMaxReps);
+        io.in(streak, 0, INT32_MAX);
+        io.in(best, 0, 1);
+        io.in(nLast, 0, 8);
+        for (int i = 0; io.ok && i < nLast; ++i) {
+            io.in(last[i].acc, 0, 1);
+            io.flag(last[i].clean);
+        }
+        io.in(lastHit.q, Q::None, Q::Extra);
+        io.in(lastHit.d, -1, 1);
+        io.in(lastHit.t, -1e9, kMaxTime);   // -1e9: none yet
+        io.in(lastHit.lane, -1, lesson->nLanes - 1);
+        io.flag(toast.on);
+        if (toast.on) {
+            io.text(toast.a);
+            io.text(toast.b);
+            io.any(toast.color);
+            io.in(toast.t, -1.0, kMaxTime);
+        }
+        for (int l = 0; io.ok && l < lesson->nLanes; ++l) io.in(flash[l], -1e9, kMaxTime);
+        for (RepJ& j : j_) {
+            io.any(j.rep);   // only ever compared
+            io.any(j.extra);
+            for (int l = 0; io.ok && l < lesson->nLanes; ++l) {
+                uint32_t q = 0;   // two bits a step: None, Perfect, Good or Miss
+                for (int s = 0; s < kSteps; ++s) q |= (uint32_t)(j.q[l][s] & 3u) << (2 * s);
+                io.any(q);
+                for (int s = 0; s < kSteps; ++s) j.q[l][s] = (uint8_t)((q >> (2 * s)) & 3u);
+            }
+        }
+    }
 
     const Lesson* lesson = nullptr;
     Mode mode = Mode::Practice;

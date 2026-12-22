@@ -29,6 +29,12 @@ clean reps in practice and gives 1-3 stars for a scored run of four reps.
   date comes from the board's clock, which the host's hub sets; without it the
   last day seen stands in for today.
 
+**On a computer:** `CrossPad --follow` (the desktop CrossPad) shows the REPS of
+the CrossPad on its USB, big and sharp; **SHOW ON PC** on Home, there while a
+computer is connected, makes a running desktop CrossPad open that view. The
+view is only a picture: it takes no input, saves nothing and is silent.
+`src/RepsFeed.hpp` is what is sent.
+
 Encoder: turn = move, click = choose (in a lesson: back), hold = back. The
 power button and a swipe right go back; on Home they offer the main firmware.
 
@@ -40,17 +46,21 @@ The screens follow `LVGL PROTO/design_handoff_reps_lessons`;
 idf.py -B build_v2_reps -DSDKCONFIG=sdkconfig.v2 -DCROSSPAD_FW_KIT=reps build
 ```
 
-Host test (game, lessons, progress):
+Host test (game, lessons, progress, the state for a computer):
 
 ```
-c++ -std=c++17 -O1 -Wall -Wextra -Werror -I src tests/test_game.cpp \
+c++ -std=c++17 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined,float-cast-overflow \
+    -fno-sanitize-recover=all -I src tests/test_game.cpp \
     src/RepsGame.cpp src/RepsLessons.cpp src/RepsProgress.cpp -o /tmp/reps_test && /tmp/reps_test
 ```
+
+The audio clock and the transport beside a running render: `tests/test_drums.cpp` (its first lines say how).
 
 GPL-3.0-or-later.
 
 ## Changelog
 
+- **0.2.0**: a computer can show it (`CrossPad --follow`, SHOW ON PC); runs in the desktop CrossPad
 - **0.1.2**: fix: LAST REPS follows every rep
 - **0.1.1**: fix: the streak survives a restart past 32 days
 - **0.1.0**: first version: finger-drumming lessons

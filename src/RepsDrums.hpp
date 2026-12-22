@@ -8,7 +8,7 @@
  * Threads:
  *  - the pads' task calls hit() (a lock-free ring, drained at the start of
  *    the next block, so a pad sounds with no added latency) and now();
- *  - the LVGL thread calls setTransport() (a seqlock) and now();
+ *  - the LVGL thread calls setTransport() and now();
  *  - the render calls mix(): it schedules the click and the demo track
  *    sample-accurately from the transport's tempo segments, and plays.
  * mix() allocates nothing, locks nothing, logs nothing.
@@ -20,7 +20,10 @@
 
 #include <atomic>
 #include <climits>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <type_traits>
 
 #include "crosspad/audio/IAudioNode.hpp"
 
@@ -28,6 +31,45 @@
 #include "RepsTiming.hpp"
 
 namespace reps {
+
+/**
+ * @brief A value one thread writes and any reads, without either waiting for
+ *        the other's lock: a reader that meets a write tries again.
+ *
+ * In 32-bit words: the ESP32 has no wider atomic without a lock.
+ */
+template <typename T>
+class Shared {
+public:
+    void write(const T& v)
+    {
+        uint32_t words[kWords] = {};
+        std::memcpy(words, &v, sizeof(T));
+        const uint32_t seq = seq_.load(std::memory_order_relaxed);
+        seq_.store(seq + 1, std::memory_order_relaxed);   // odd: half written
+        for (size_t i = 0; i < kWords; ++i) words_[i].store(words[i], std::memory_order_release);
+        seq_.store(seq + 2, std::memory_order_release);
+    }
+    /// False when a write came in between: @p v is as it was.
+    bool tryRead(T& v) const
+    {
+        uint32_t words[kWords];
+        const uint32_t seq = seq_.load(std::memory_order_acquire);
+        if (seq & 1u) return false;
+        for (size_t i = 0; i < kWords; ++i) words[i] = words_[i].load(std::memory_order_acquire);
+        if (seq_.load(std::memory_order_relaxed) != seq) return false;
+        std::memcpy(&v, words, sizeof(T));
+        return true;
+    }
+    /// Counts the writes: unlike what it was, there is something new.
+    uint32_t version() const { return seq_.load(std::memory_order_relaxed); }
+
+private:
+    static_assert(std::is_trivially_copyable<T>::value, "copied as words");
+    static constexpr size_t kWords = (sizeof(T) + 3) / 4;
+    std::atomic<uint32_t> seq_{0};
+    std::atomic<uint32_t> words_[kWords] = {};
+};
 
 /// What the render plays on its own: the click and the demo (guide) track.
 struct Transport {
@@ -101,9 +143,11 @@ private:
     float table_[kTable + 1];
 
     // the clock, published once a block
-    std::atomic<uint32_t> clockSeq_{0};
-    uint64_t clockFrame_ = 0;
-    int64_t clockUs_ = 0;
+    struct Block {
+        uint64_t frame;             // its first
+        int64_t us;                 // when it was rendered
+    };
+    Shared<Block> clock_;
     std::atomic<uint32_t> clockRate_{0};
 
     // pad hits: many producers, the render consumes
@@ -111,10 +155,10 @@ private:
     std::atomic<uint32_t> head_{0};
     uint32_t tail_ = 0;
 
-    // the transport: LVGL writes, the render copies
-    std::atomic<uint32_t> trSeq_{0};
-    Transport tr_;
+    // the transport: the LVGL thread writes, the render copies
+    Shared<Transport> tr_;
     Transport trRt_;                // the render's copy
+    uint32_t trVersion_ = 0;        // and which it is of
 };
 
 } // namespace reps

@@ -6,7 +6,11 @@
  *        16 ms timer that steps the game and invalidates only what moves
  *        (the lanes every frame, the rest when it changes).
  *
- * Coordinates are the prototype's (320x240). The menu screens there are
+ * On a computer that shows a CrossPad (crosspad-gui twin/app_feed.h) the
+ * state is that CrossPad's, sent by its uiTick() whenever it changes, and time
+ * is its audio clock; the drawing is the same.
+ *
+ * Coordinates are the prototype's (320x240), times the UI scale (cp_scale.h). The menu screens there are
  * drawn 10 px up (its OFF), so their numbers here are the prototype's - 10.
  */
 
@@ -18,7 +22,12 @@
 #include <cstring>
 #include <new>
 #include <string>
+#include <vector>
 
+#include "crosspad-gui/design/cp_scale.h"
+#include "crosspad-gui/twin/app_feed.h"
+
+#include "RepsFeed.hpp"
 #include "RepsGame.hpp"
 
 namespace reps {
@@ -26,6 +35,8 @@ namespace reps {
 PadMap g_padMap;
 
 namespace {
+
+namespace app_feed = crosspad_gui::app_feed;
 
 /* ── tokens ──────────────────────────────────────────────────────────── */
 
@@ -43,7 +54,10 @@ constexpr int kRowStep = 43, kRowH = 40, kListY = 24, kListH = 178;
 constexpr float kLaneX = 52, kPlayhead = 82, kLaneY = 30, kLanesH = 146, kStripY = 180;
 constexpr float kFlowX = 40, kFlowHead = 46, kFlowY = 4, kFlowLH = 13;
 
-enum class Scr : uint8_t { Home, Courses, Lessons, Intro, Play, Results };
+enum class Scr : uint8_t { Home, Courses, Lessons, Intro, Play, Results, Count };
+constexpr uint32_t kFeedMs = 500;             // the state goes out at least this often
+constexpr uint32_t kTooOldMs = 4 * kFeedMs;
+constexpr const char* kFeedApp = "Reps";      // the app's AppRegistry name
 
 struct State {
     UiHost host{};
@@ -76,14 +90,33 @@ struct State {
     bool dirty = true;
     uint32_t chrome = 0;
     Transport pushed;
+    bool progressMoved = false; // since it was sent
+    bool askKey = false;        // Home offers to show this CrossPad on the computer
 };
 State S;
+
+/* This side of a CrossPad shown on a computer. */
+enum class View : uint8_t { None, Waiting, Shown, Other };
+struct {
+    View view = View::None;     // Waiting: nothing came yet; Other: from another version of REPS
+    uint32_t since = 0;         // lv_tick: waiting from
+    double t = 0;               // the CrossPad's audio time ...
+    uint32_t tick = 0;          // ... at this lv_tick
+    int32_t day = -1;           // its clock's day
+    bool late = false;          // waiting for longer than a REPS that sends its state takes
+} V;
 
 const Course& course() { return kCourses[S.ci]; }
 const Lesson& lesson() { return kCourses[S.ci].lessons[S.li]; }
 Progress& prog() { return *S.host.progress; }
-double audioNow() { return S.host.drums->now() - kOutputLatency; }
-int32_t today() { return prog().today(S.host.clockDay ? S.host.clockDay() : -1); }
+double audioNow()
+{
+    if (V.view == View::Shown)   // it stands still once the states stop coming
+        return V.t + std::min<int32_t>((int32_t)(lv_tick_get() - V.tick), 2 * kFeedMs) / 1000.0;
+    return S.host.drums->now() - kOutputLatency;
+}
+int32_t clockDay() { return V.view == View::Shown ? V.day : S.host.clockDay ? S.host.clockDay() : -1; }
+int32_t today() { return prog().today(clockDay()); }
 
 int laneOfPad(int p)
 {
@@ -100,7 +133,16 @@ int starsFor(float a) { return a >= 0.95f ? 3 : a >= 0.8f ? 2 : a >= 0.6f ? 1 : 
 lv_layer_t* g_L = nullptr;
 int32_t g_ox = 0, g_oy = 0;
 
-int32_t I(float v) { return (int32_t)std::lround(v); }
+/// A design length in display pixels.
+int32_t I(float v) { return (int32_t)std::lround(v * cp_ui_scale()); }
+/// Where the 320x240 design sits on the object: in its middle.
+void origin()
+{
+    lv_area_t c;
+    lv_obj_get_coords(S.root, &c);
+    g_ox = c.x1 + (lv_area_get_width(&c) - I(320)) / 2;
+    g_oy = c.y1 + (lv_area_get_height(&c) - I(240)) / 2;
+}
 
 void R(float x, float y, float w, float h, float r, uint32_t c, lv_opa_t o = LV_OPA_COVER)
 {
@@ -121,7 +163,7 @@ void Box(float x, float y, float w, float h, float r, uint32_t c, int bw, lv_opa
     lv_draw_rect_dsc_init(&d);
     d.bg_opa = LV_OPA_TRANSP;
     d.border_color = lv_color_hex(c);
-    d.border_width = bw;
+    d.border_width = std::max<int32_t>(1, I((float)bw));
     d.border_opa = o;
     d.radius = I(r);
     const int32_t x1 = g_ox + I(x), y1 = g_oy + I(y);
@@ -150,22 +192,23 @@ void Tx(const char* s, float x, float y, uint32_t c, const lv_font_t* f, Al al =
     a.y2 = y1 + lh - 1;
     if (al == AL) {
         a.x1 = xi;
-        a.x2 = xi + 399;
+        a.x2 = xi + I(400) - 1;
     } else if (al == AC) {
-        a.x1 = xi - 200;
-        a.x2 = xi + 200;
+        a.x1 = xi - I(200);
+        a.x2 = xi + I(200);
     } else {
-        a.x1 = xi - 399;
+        a.x1 = xi - I(400) + 1;
         a.x2 = xi;
     }
     lv_draw_label(g_L, &d, &a);
 }
 
-int Tw(const char* s, const lv_font_t* f)
+/// A text's width, in design pixels.
+float Tw(const char* s, const lv_font_t* f)
 {
     lv_point_t p;
     lv_text_get_size(&p, s, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
-    return p.x;
+    return p.x / cp_ui_scale();
 }
 
 int glyphs(const char* s)
@@ -182,9 +225,10 @@ void Tri(float x1, float y1, float x2, float y2, float x3, float y3, uint32_t c)
     lv_draw_triangle_dsc_init(&d);
     d.color = lv_color_hex(c);
     d.opa = LV_OPA_COVER;
-    d.p[0] = {g_ox + I(x1), g_oy + I(y1)};
-    d.p[1] = {g_ox + I(x2), g_oy + I(y2)};
-    d.p[2] = {g_ox + I(x3), g_oy + I(y3)};
+    using P = lv_value_precise_t;
+    d.p[0] = {(P)(g_ox + I(x1)), (P)(g_oy + I(y1))};
+    d.p[1] = {(P)(g_ox + I(x2)), (P)(g_oy + I(y2))};
+    d.p[2] = {(P)(g_ox + I(x3)), (P)(g_oy + I(y3))};
     lv_draw_triangle(g_L, &d);
 }
 
@@ -204,7 +248,11 @@ void clipPop() { g_L->_clip_area = g_clipSave; }
 
 /* Stars: A8 masks rasterised once per radius (4x4 supersampled), drawn
  * recoloured. Triangles would leave seams where they meet. */
+#ifdef ESP_PLATFORM
 constexpr int kStarMaxR = 16;
+#else
+constexpr int kStarMaxR = 128;   // at a UI scale of 8
+#endif
 struct StarImg {
     lv_image_dsc_t img;
     uint8_t* buf;
@@ -256,7 +304,7 @@ const lv_image_dsc_t* starImage(int r, bool outline)
                     }
                     float d = 1e9f;
                     for (int i = 0, j = 9; i < 10; j = i++) d = std::min(d, segDist(fx, fy, px[j], py[j], px[i], py[i]));
-                    hits += d <= 0.75f;
+                    hits += d <= 0.75f * cp_ui_scale();
                 }
             s.buf[y * n + x] = (uint8_t)(hits * 255 / 16);
         }
@@ -355,6 +403,8 @@ void wrapText(const char* str, float x, float y, float w, float lh, uint32_t c, 
 
 /* ── menu screens ────────────────────────────────────────────────────── */
 
+int homeKeys() { return S.askKey ? 3 : 2; }
+
 void drawHome()
 {
     Progress& P = prog();
@@ -383,7 +433,7 @@ void drawHome()
     Tx("TODAY", 16, 130, DIM, F10);
     std::snprintf(buf, sizeof buf, "%d", n);
     Tx(buf, 16, 152, TEXT, F24);
-    const int nw = Tw(buf, F24);
+    const float nw = Tw(buf, F24);
     std::snprintf(buf, sizeof buf, "/ %d REPS", kDailyGoal);
     Tx(buf, 22 + nw, 154, DIM, F10);
     R(16, 172, 190, 8, 4, WELL);
@@ -406,8 +456,9 @@ void drawHome()
         if (now) Box(223 + k * 12, 143, 12, 30, 0, TEXT, 1);
         Tx(kDays[k], 229 + k * 12, 184, now ? TEXT : DIM, F10, AC);
     }
-    const Key keys[2] = {{"COURSES", false}, {"CONTINUE " LV_SYMBOL_PLAY, true}};
-    softKeys(keys, 2, S.sel == 1 ? 0 : -1, false);
+    const Key keys[3] = {{"COURSES", false}, {S.askKey ? "SHOW ON PC" : "CONTINUE " LV_SYMBOL_PLAY, !S.askKey},
+                         {"CONTINUE " LV_SYMBOL_PLAY, true}};
+    softKeys(keys, homeKeys(), S.sel - 1, false);
 }
 
 /// Keeps the focused row in view; eases 25 % a frame, 1:1 while dragging.
@@ -447,7 +498,7 @@ void listEnd(int n)
         d.bg_grad.stops[1].color = lv_color_hex(BG);
         d.bg_grad.stops[1].opa = LV_OPA_COVER;
         d.bg_grad.stops[1].frac = 255;
-        const lv_area_t a = {g_ox, g_oy + 186, g_ox + 315, g_oy + 201};
+        const lv_area_t a = {g_ox, g_oy + I(186), g_ox + I(316) - 1, g_oy + I(202) - 1};
         lv_draw_rect(g_L, &d, &a);
     }
     char buf[64];
@@ -470,7 +521,7 @@ void drawCourses()
             R(4, y, 312, kRowH, 6, PANEL);
             R(4, y, 4, kRowH, 2, op ? C.color : LOCKED);
             Tx(C.name, 16, y + 14, op ? TEXT : DIM, F14);
-            const int nw = Tw(C.name, F14);
+            const float nw = Tw(C.name, F14);
             R(22 + nw, y + 7, 30, 14, 3, WELL);
             std::snprintf(buf, sizeof buf, "LV %d", C.level);
             Tx(buf, 37 + nw, y + 14, levelColor(C.level), F10, AC);
@@ -544,7 +595,7 @@ void drawIntro()
     else std::snprintf(chips[3], sizeof chips[3], "NEW");
     float x = 8;
     for (int k = 0; k < 4; ++k) {
-        const int w = Tw(chips[k], F10) + 14;
+        const float w = Tw(chips[k], F10) + 14;
         R(x, 72, w, 18, 4, PANEL);
         Tx(chips[k], x + 7, 81, (k == 3 && b > 0) ? AMBER : TEXT, F10);
         x += w + 4;
@@ -675,7 +726,7 @@ void drawLanes(double t, int r0, float bpm)
             for (int b = 0; b < 4; ++b) {
                 const float xx = X(rs + b * bd / 4);
                 if (xx < kLaneX || xx > 320) continue;
-                R(std::round(xx), kLaneY, b ? 1 : 2, kLanesH, 0, b ? BEAT : BAR);
+                R(xx, kLaneY, b ? 1 : 2, kLanesH, 0, b ? BEAT : BAR);
                 if (!b && r >= 0) {
                     R(xx + 2, kLaneY - 1, 22, 11, 3, BG);
                     std::snprintf(buf, sizeof buf, "R%d", G.repNumber(r));
@@ -748,7 +799,7 @@ void drawFlow(double t, int r0, float bpm)
                 for (int b = 0; b < 4; ++b) {
                     const float xx = X(rs + b * bd / 4);
                     if (xx < kFlowX || xx > 316) continue;
-                    R(std::round(xx), kFlowY, b ? 1 : 2, 16 * kFlowLH, 0, b ? 0x2A2E35 : 0x4A505A);
+                    R(xx, kFlowY, b ? 1 : 2, 16 * kFlowLH, 0, b ? 0x2A2E35 : 0x4A505A);
                 }
             }
         int reps[3], nr = 0;
@@ -894,14 +945,31 @@ void drawMenuToast()
     Tx(S.toast.b, 160, 126, INK, F10, AC);
 }
 
+
+void drawWaiting()
+{
+    Tx("REPS", 160, 100, TEXT, F24, AC);
+    if (V.view == View::Other)
+        Tx("THE CROSSPAD HAS ANOTHER VERSION: UPDATE BOTH", 160, 130, DIM, F10, AC);
+    else if (V.late)
+        Tx("THE CROSSPAD NEEDS REPS 0.2 TO BE SHOWN HERE", 160, 130, DIM, F10, AC);
+}
+
 void onDraw(lv_event_t* e)
 {
     g_L = lv_event_get_layer(e);
     lv_area_t c;
     lv_obj_get_coords(S.root, &c);
-    g_ox = c.x1;
-    g_oy = c.y1;
-    R(0, 0, 320, 240, 0, BG);
+    lv_draw_rect_dsc_t bg;
+    lv_draw_rect_dsc_init(&bg);
+    bg.bg_color = lv_color_hex(BG);
+    lv_draw_rect(g_L, &bg, &c);
+    origin();
+    if (V.view == View::Waiting || V.view == View::Other) {
+        drawWaiting();
+        g_L = nullptr;
+        return;
+    }
     switch (S.scr) {
         case Scr::Home: drawHome(); break;
         case Scr::Courses: drawCourses(); break;
@@ -909,9 +977,17 @@ void onDraw(lv_event_t* e)
         case Scr::Intro: drawIntro(); break;
         case Scr::Play: drawPlay(); break;
         case Scr::Results: drawResults(); break;
+        case Scr::Count: break;
     }
     if (S.scr != Scr::Play) drawMenuToast();
     g_L = nullptr;
+}
+
+/// The progress changed: to the card, and to a computer that shows it.
+void saveProgress()
+{
+    S.progressMoved = true;
+    S.host.saveProgress();
 }
 
 /* ── navigation ──────────────────────────────────────────────────────── */
@@ -963,7 +1039,7 @@ void openLesson(int c, int i)
     S.ci = c;
     S.li = i;
     prog().setLast(c, i);
-    S.host.saveProgress();
+    saveProgress();
     go(Scr::Intro, 2);
 }
 
@@ -1059,7 +1135,7 @@ void finishRun()
     S.res.newBest = prog().record(S.ci, S.li, S.res.stars, S.res.acc);
     for (int i = 0; i < kPlayReps; ++i) S.res.pa[i] = i < G.nPlay ? G.playAcc[i] : 0;
     std::memcpy(S.res.pc, G.counts, sizeof S.res.pc);
-    S.host.saveProgress();
+    saveProgress();
     S.full = false;
     S.resAt = lv_tick_get();
     go(Scr::Results, S.res.stars > 0 ? 2 : 0);
@@ -1083,6 +1159,18 @@ void openLessonRow(int i)
         return;
     }
     openLesson(S.ci, i);
+}
+
+void homeKey(int k)
+{
+    if (k == 0) {
+        go(Scr::Courses, S.ci);
+    } else if (k == homeKeys() - 1) {
+        openLesson(prog().lastCourse(), prog().lastLesson());
+    } else {
+        app_feed::showOnComputer();
+        menuToast("ON THE COMPUTER", "CROSSPAD HAS TO RUN THERE");
+    }
 }
 
 void introKey(int k)
@@ -1136,21 +1224,21 @@ void menuOk()
 {
     switch (S.scr) {
         case Scr::Home:
-            if (S.sel == 0) openLesson(prog().lastCourse(), prog().lastLesson());
-            else go(Scr::Courses, S.ci);
+            homeKey(S.sel == 0 ? homeKeys() - 1 : S.sel - 1);
             break;
         case Scr::Courses: openCourse(S.sel); break;
         case Scr::Lessons: openLessonRow(S.sel); break;
         case Scr::Intro: introKey(S.sel); break;
         case Scr::Results: resultsKey(S.sel); break;
-        case Scr::Play: break;
+        case Scr::Play:
+        case Scr::Count: break;
     }
 }
 
 int selCount()
 {
     switch (S.scr) {
-        case Scr::Home: return 2;
+        case Scr::Home: return homeKeys();
         case Scr::Courses: return kCourseCount;
         case Scr::Lessons: return course().n;
         case Scr::Intro:
@@ -1166,8 +1254,7 @@ void tap(int x, int y)
     switch (S.scr) {
         case Scr::Home:
             if (x >= 4 && x <= 316 && y >= 24 && y <= 112) openLesson(prog().lastCourse(), prog().lastLesson());
-            else if (keyAt(2, x, y) == 0) go(Scr::Courses, S.ci);
-            else if (keyAt(2, x, y) == 1) openLesson(prog().lastCourse(), prog().lastLesson());
+            else if (const int k = keyAt(homeKeys(), x, y); k >= 0) homeKey(k);
             break;
         case Scr::Courses:
         case Scr::Lessons: {
@@ -1201,19 +1288,20 @@ void tap(int x, int y)
                 if (k >= 0) playKey(k);
             }
             break;
+        case Scr::Count: break;
     }
 }
 
 void onTouch(lv_event_t* e)
 {
+    if (V.view != View::None) return;
     const lv_event_code_t code = lv_event_get_code(e);
     lv_indev_t* indev = lv_indev_active();
     lv_point_t p{};
     if (indev) lv_indev_get_point(indev, &p);
-    lv_area_t c;
-    lv_obj_get_coords(S.root, &c);
-    p.x -= c.x1;
-    p.y -= c.y1;
+    origin();
+    p.x = (int32_t)((p.x - g_ox) / cp_ui_scale());
+    p.y = (int32_t)((p.y - g_oy) / cp_ui_scale());
     const bool list = S.scr == Scr::Courses || S.scr == Scr::Lessons;
     if (code == LV_EVENT_PRESSED) {
         S.down = true;
@@ -1261,7 +1349,168 @@ uint32_t chromeHash(double t)
     return S.game.chromeKey(t) ^ (S.full ? 0x9E3779B9u : 0u);
 }
 
+/* ── the state for a computer that shows this CrossPad ─────────────────── */
+
+/* Two messages: 'S', the state, whenever it changes and twice a second; 'P',
+ * the progress as the card's file has it, once it is known to the computer
+ * only when it changes, and not during a run -- no screen of a run shows it. */
+constexpr char kStateMsg = 'S', kProgressMsg = 'P';
+/// What a state message starts with and what moves by itself: the kind, the
+/// id, the sender's lv_tick and audio time, the scroll of a list on its way.
+constexpr size_t kFeedHead = 1 + 4 + 4 + 8 + 4;
+constexpr float kFeedScroll = 4096;   // either way: a list is dragged past its ends too
+
+/// Everything else the screens draw from.
+template <class Io>
+void feed(Io& io, State& s, int32_t& day)
+{
+    io.in(s.scr, Scr::Home, Scr::Results);
+    io.in(s.ci, 0, kCourseCount - 1);
+    if (!io.ok) return;
+    io.in(s.li, 0, kCourses[s.ci].n - 1);
+    io.in(s.sel, 0, s.scr == Scr::Courses ? kCourseCount - 1 : s.scr == Scr::Lessons ? kCourses[s.ci].n - 1 : 2);
+    io.in(day, -1, Progress::kMaxDay);
+    io.in(s.scrollT, -kFeedScroll, kFeedScroll);
+    io.flag(s.drag);
+    io.flag(s.full);
+    io.in(s.listenT, -1, kMaxTime);
+    io.flag(s.toast.on);
+    if (s.toast.on) {
+        io.text(s.toast.a);
+        io.text(s.toast.b);
+        io.any(s.toast.color);
+        io.any(s.toast.at);
+    }
+    if (s.scr == Scr::Results) {
+        io.in(s.res.acc, 0, 1);
+        io.in(s.res.stars, 0, 3);
+        io.flag(s.res.newBest);
+        for (float& a : s.res.pa) io.in(a, 0, 1);
+        for (uint16_t& n : s.res.pc) io.any(n);
+        io.any(s.resAt);
+    }
+    if (io.ok && s.scr == Scr::Play) {
+        s.game.lesson = &kCourses[s.ci].lessons[s.li];
+        s.game.feed(io);
+    }
+}
+
+void feedOut()
+{
+    static std::vector<uint8_t> msg, sent;
+    static uint32_t told = 0, at = 0;
+    if (!app_feed::wanted()) {
+        if (!sent.empty()) msg = sent = std::vector<uint8_t>();
+        return;
+    }
+    const bool newcomer = told != app_feed::session();
+    uint32_t id = feedId(), tick = lv_tick_get();
+    char kind = kProgressMsg;
+    if (newcomer || (S.progressMoved && S.scr != Scr::Play)) {
+        const std::string text = prog().serialize();
+        msg.clear();
+        FeedWriter w{msg};
+        w.any(kind);
+        w.any(id);
+        msg.insert(msg.end(), text.begin(), text.end());
+        if (!app_feed::send(kFeedApp, msg.data(), msg.size())) return;   // the queue is full: the next tick
+        S.progressMoved = false;
+    }
+    kind = kStateMsg;
+    double t = audioNow();
+    int32_t day = clockDay();
+    msg.clear();
+    FeedWriter w{msg};
+    w.any(kind);
+    w.any(id);
+    w.any(tick);
+    w.any(t);
+    w.any(S.scroll);
+    feed(w, S, day);
+    const bool moved = msg.size() != sent.size() ||
+                       std::memcmp(msg.data() + kFeedHead, sent.data() + kFeedHead, msg.size() - kFeedHead) != 0;
+    if (!moved && !newcomer && tick - at < kFeedMs) return;
+    if (!app_feed::send(kFeedApp, msg.data(), msg.size())) return;
+    msg.swap(sent);
+    at = tick;
+    told = app_feed::session();
+}
+
+/// app_feed::Receiver, on the computer.
+void feedIn(const uint8_t* data, size_t len, uint32_t tick)
+{
+    if (V.view == View::None) return;
+    FeedReader r{data, data + len};
+    char kind = 0;
+    uint32_t id = 0, theirs = 0;
+    r.any(kind);
+    r.any(id);
+    if (!r.ok) return;
+    if (id != feedId()) {
+        V.view = View::Other;
+        redraw();
+        return;
+    }
+    if (kind == kProgressMsg) {
+        prog() = Progress();
+        prog().parse(std::string(r.p, r.end).c_str());
+        redraw();
+        return;
+    }
+    State s = S;
+    double t = 0;
+    float scroll = 0;
+    int32_t day = -1;
+    r.any(theirs);
+    r.in(t, -1, kMaxTime);
+    r.in(scroll, -kFeedScroll, kFeedScroll);
+    if (r.ok) feed(r, s, day);
+    if (kind != kStateMsg || !r.ok) return;
+    s.toast.at += tick - theirs;
+    s.resAt += tick - theirs;
+    if (s.scr != S.scr) s.scroll = scroll;
+    // In a run only the lanes move, unless chromeHash() says more.
+    s.dirty = V.view != View::Shown || s.scr != S.scr || s.scr != Scr::Play;
+    S = s;
+    V.view = View::Shown;
+    V.t = t;
+    V.tick = tick;
+    V.day = day;
+}
+
+/// What this side is may change while REPS is open: a browser twin that locks.
+void viewStep()
+{
+    if (app_feed::following() != (V.view != View::None)) {
+        V.view = app_feed::following() ? View::Waiting : View::None;
+        V.since = lv_tick_get();
+        redraw();
+    }
+    const bool late = V.view == View::Waiting && lv_tick_elaps(V.since) > kTooOldMs;
+    if (late != V.late) redraw();
+    V.late = late;
+}
+
+void step();
+
 } // namespace
+
+uint32_t feedId()
+{
+    static const uint32_t id = [] {
+        uint32_t h = 2166136261u ^ 1u;   // the 1: the order of the fields
+        auto mix = [&](uint32_t v) { h = (h ^ v) * 16777619u; };
+        for (const Course& c : kCourses)
+            for (int i = 0; i < c.n; ++i) {
+                const Lesson& l = c.lessons[i];
+                for (const char* p = l.name; *p; ++p) mix((uint8_t)*p);
+                mix(l.bpm);
+                for (int k = 0; k < l.nLanes; ++k) mix(l.lanes[k].pad | (uint32_t)l.lanes[k].steps << 8);
+            }
+        return h;
+    }();
+    return id;
+}
 
 /* ── public ──────────────────────────────────────────────────────────── */
 
@@ -1281,11 +1530,15 @@ lv_obj_t* uiCreate(lv_obj_t* parent, const UiHost& host)
     S.ci = prog().lastCourse();
     S.li = prog().lastLesson();
     go(Scr::Home, 0);
+    V = {};
+    app_feed::setReceiver(feedIn);
+    viewStep();
     return S.root;
 }
 
 void uiDestroy()
 {
+    app_feed::setReceiver(nullptr);
     stopListen();
     S.game.stop();
     S.host.drums->stopTransport();
@@ -1297,21 +1550,50 @@ void uiDestroy()
 void uiTick()
 {
     if (!S.root) return;
+    viewStep();
+    step();
+    if (V.view == View::None) feedOut();
+}
+
+namespace {
+
+/// The run: hits judged late, reps scored. False when it is over.
+bool gameStep(double t)
+{
+    Game& G = S.game;
+    G.tick(t);
+    int reps = G.takePlayedReps();
+    if (reps) {
+        const int32_t day = today();
+        while (reps--) prog().addRep(day);
+        saveProgress();
+    }
+    if (G.done()) {
+        finishRun();
+        return false;
+    }
+    pushTransport();
+    return true;
+}
+
+void step()
+{
+    const bool ask = app_feed::hostPresent() && !app_feed::wanted();
+    if (ask != S.askKey) {
+        S.askKey = ask;
+        if (S.scr == Scr::Home) {
+            if (S.sel >= homeKeys()) S.sel = 0;
+            redraw();
+        }
+    }
+    if (V.view == View::Waiting || V.view == View::Other) {
+        if (S.dirty) lv_obj_invalidate(S.root);
+        S.dirty = false;
+        return;
+    }
     if (S.scr == Scr::Play) {
-        Game& G = S.game;
         const double t = audioNow();
-        G.tick(t);
-        int reps = G.takePlayedReps();
-        if (reps) {
-            const int32_t day = today();
-            while (reps--) prog().addRep(day);
-            S.host.saveProgress();
-        }
-        if (G.done()) {
-            finishRun();
-            return;
-        }
-        pushTransport();
+        if (V.view == View::None && !gameStep(t)) return;
         const uint32_t ch = chromeHash(t);
         if (S.dirty || ch != S.chrome) {
             S.chrome = ch;
@@ -1319,14 +1601,14 @@ void uiTick()
             lv_obj_invalidate(S.root);
             return;
         }
-        lv_area_t c;
-        lv_obj_get_coords(S.root, &c);
-        lv_area_t a = c;
+        origin();
+        lv_area_t a;
+        lv_obj_get_coords(S.root, &a);
         if (S.full) {
-            a.y2 = c.y1 + 212;
+            a.y2 = g_oy + I(212);
         } else {
-            a.y1 = c.y1 + 26;
-            a.y2 = c.y1 + 178;
+            a.y1 = g_oy + I(26);
+            a.y2 = g_oy + I(178);
         }
         lv_obj_invalidate_area(S.root, &a);
         return;
@@ -1349,12 +1631,14 @@ void uiTick()
     }
 }
 
+} // namespace
+
 void uiPad(int pad, int vel, double t)
 {
     (void)vel;
     if (!S.root || pad < 0 || pad >= 16) return;
     S.padFlash[pad] = lv_tick_get() | 1u;
-    if (S.scr != Scr::Play) return;
+    if (S.scr != Scr::Play || V.view != View::None) return;
     const int l = laneOfPad(pad + 1);
     if (l >= 0 && !S.game.playing()) startRun();
     S.game.hit(l, t);
@@ -1362,7 +1646,7 @@ void uiPad(int pad, int vel, double t)
 
 void uiEncoder(int delta)
 {
-    if (!S.root || S.scr == Scr::Play) return;
+    if (!S.root || S.scr == Scr::Play || V.view != View::None) return;
     const int n = selCount();
     if (!n) return;
     if (S.scr == Scr::Courses || S.scr == Scr::Lessons) S.sel = std::clamp(S.sel + delta, 0, n - 1);
@@ -1372,7 +1656,7 @@ void uiEncoder(int delta)
 
 void uiClick()
 {
-    if (!S.root) return;
+    if (!S.root || V.view != View::None) return;
     if (S.scr == Scr::Play) {
         uiBack();
         return;
@@ -1383,6 +1667,7 @@ void uiClick()
 bool uiBack()
 {
     if (!S.root) return false;
+    if (V.view != View::None) return true;
     switch (S.scr) {
         case Scr::Home:
             if (S.host.leave) S.host.leave();
@@ -1406,6 +1691,7 @@ bool uiBack()
                 leavePlay();
             }
             return true;
+        case Scr::Count: break;
     }
     return false;
 }

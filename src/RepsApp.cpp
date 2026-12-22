@@ -18,7 +18,11 @@
   #include "crosspad-gui/app/App.hpp"
 #endif
 
+#ifdef ESP_PLATFORM
 #include <pthread.h>
+#else
+#include <thread>
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -34,8 +38,10 @@
 #include "crosspad/platform/IFileSystem.hpp"
 #include "crosspad/platform/PlatformServices.hpp"
 #include "crosspad-gui/components/app_icon.h"
+#include "crosspad-gui/components/nav_group.h"
 #include "crosspad-gui/components/power_gesture.h"
 #include "crosspad-gui/components/ui_modal.h"
+#include "crosspad-gui/design/cp_scale.h"
 #include "crosspad-gui/fw/IFwViewService.h"
 #include "crosspad-gui/platform/IGuiPlatform.h"
 #include "crosspad-gui/widgets/gui_helpers.h"
@@ -70,7 +76,7 @@ struct PadHit {
 constexpr uint32_t kHits = 64;   // power of two
 PadHit s_hits[kHits];
 std::atomic<uint32_t> s_hitHead{0};
-uint32_t s_hitTail = 0;
+std::atomic<uint32_t> s_hitTail{0};
 
 class RepsPadLogic : public crosspad::IPadLogicHandler {
 public:
@@ -124,6 +130,24 @@ void* writeThread(void*)
     return nullptr;
 }
 
+/// Starts writeThread(); false when there is no thread to be had.
+bool startWrite()
+{
+#ifdef ESP_PLATFORM
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 6144);   // stdio + FATFS
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t th;
+    const bool ok = pthread_create(&th, &attr, writeThread, nullptr) == 0;
+    pthread_attr_destroy(&attr);
+    return ok;
+#else
+    std::thread(writeThread, nullptr).detach();
+    return true;
+#endif
+}
+
 void saveSoon()
 {
     s_saveAt = lv_tick_get() | 1u;
@@ -135,16 +159,10 @@ void flushSave()
     s_saveAt = 0;
     s_writeText = s_progress.serialize();
     s_writing.store(true);
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 6144);   // stdio + FATFS
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_t th;
-    if (pthread_create(&th, &attr, writeThread, nullptr) != 0) {
+    if (!startWrite()) {
         s_writing.store(false);
         s_saveAt = lv_tick_get() | 1u;   // try again later
     }
-    pthread_attr_destroy(&attr);
 }
 
 void loadProgress()
@@ -166,7 +184,11 @@ int32_t clockDay()
     const time_t now = std::time(nullptr);
     if (now < 1704067200) return -1;   // before 2024: never set
     struct tm tm;
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
     localtime_r(&now, &tm);
+#endif
     int y = tm.tm_year + 1900;
     const unsigned m = (unsigned)tm.tm_mon + 1, d = (unsigned)tm.tm_mday;
     y -= m <= 2;
@@ -202,13 +224,10 @@ void offerLeave()
 lv_timer_t* s_tick = nullptr;
 lv_timer_t* s_leds = nullptr;
 lv_group_t* s_group = nullptr;
-lv_group_t* s_prevGroup = nullptr;
 lv_obj_t* s_input = nullptr;
 uint32_t s_backToken = 0;
 uint32_t s_padColor[16];
 bool s_longPressed = false;
-
-lv_indev_t* navEncoder() { return crosspad_gui::getGuiPlatform().getNavigationEncoder(); }
 
 void tick(lv_timer_t*)
 {
@@ -276,22 +295,22 @@ lv_obj_t* lv_CreateReps(lv_obj_t* parent, App* app)
         crosspad::getAudioModule().addNode(&s_drums);
         s_nodeAdded = true;
     }
+    /* The screens are the whole panel: under a top bar (a firmware with other
+     * apps beside REPS) they go over it. */
+    while (cp_unscale(lv_obj_get_height(parent)) < 240 && lv_obj_get_parent(parent)) parent = lv_obj_get_parent(parent);
     const reps::UiHost host = {&s_drums, &s_progress, saveSoon, clockDay, offerLeave};
     lv_obj_t* root = reps::uiCreate(parent, host);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_FLOATING);
 
     s_input = lv_obj_create(root);
     lv_obj_remove_style_all(s_input);
     lv_obj_set_size(s_input, 1, 1);
-    s_group = lv_group_create();
+    s_group = crosspad_gui::nav_group_open();
     lv_group_add_obj(s_group, s_input);
     lv_obj_add_event_cb(s_input, onEncoder, static_cast<lv_event_code_t>(LV_EVENT_KEY | LV_EVENT_PREPROCESS), nullptr);
     lv_obj_add_event_cb(s_input, onEncoder, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(s_input, onEncoder, LV_EVENT_LONG_PRESSED, nullptr);
     lv_obj_add_event_cb(s_input, onEncoder, LV_EVENT_RELEASED, nullptr);
-    if (lv_indev_t* nav = navEncoder()) {
-        s_prevGroup = lv_indev_get_group(nav);
-        lv_indev_set_group(nav, s_group);
-    }
     lv_group_focus_obj(s_input);
     lv_group_set_editing(s_group, true);
     s_backToken = crosspad_gui::ui_back_push(onPowerBack, nullptr);
@@ -319,11 +338,7 @@ void lv_DestroyReps(lv_obj_t* root)
     }
     crosspad_gui::ui_back_remove(s_backToken);
     s_backToken = 0;
-    if (lv_indev_t* nav = navEncoder()) lv_indev_restore_group(nav, s_prevGroup);
-    if (s_group) {
-        lv_group_delete_deferred(s_group);
-        s_group = nullptr;
-    }
+    crosspad_gui::nav_group_close(s_group);
     s_input = nullptr;
     if (root) lv_obj_delete_async(root);
 }

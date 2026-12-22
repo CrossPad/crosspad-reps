@@ -5,7 +5,11 @@
 // (one command; no backslash here, it would continue the comment)
 
 #include <cmath>
+#include <algorithm>
 #include <cstdio>
+#include <memory>
+#include <random>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -419,6 +423,124 @@ int main()
         Progress m;
         m.parse(many.c_str());   // no newline at the end either
         CHECK(m.streak(20769) == 60 && !m.practised(20709));
+    }
+
+    /* The state for a computer (RepsFeed.hpp): it arrives as it was, and
+     * whatever else arrives is refused or harmless -- run under the address
+     * and undefined-behaviour sanitizers (README). */
+    {
+        const Lesson& L = kCourses[2].lessons[1];
+        Game g;
+        g.begin(&L, Mode::Practice);
+        g.start(1.0);
+        for (int r = 0; r < 6; ++r)
+            for (int l = 0; l < L.nLanes; ++l)
+                for (int s = 0; s < kSteps; ++s) {
+                    const double t = g.tempo.noteT(r, s) + 0.03;
+                    if (L.lanes[l].hit(s) && (r + s) % 5) g.hit(l, t);
+                    g.tick(t);
+                }
+        const double now = g.tempo.noteT(6, 0);
+        std::vector<uint8_t> bytes;
+        FeedWriter w{bytes};
+        g.feed(w);
+
+        Game copy;
+        copy.lesson = &L;
+        FeedReader good{bytes.data(), bytes.data() + bytes.size()};
+        copy.feed(good);
+        CHECK(good.ok && good.p == good.end);
+        CHECK(copy.chromeKey(now) == g.chromeKey(now) && copy.repN == g.repN && copy.nLast == g.nLast);
+        CHECK(copy.lastHit.lane == g.lastHit.lane && std::strcmp(copy.toast.b, g.toast.b) == 0);
+
+        /* What the screens do with a state that was let through. */
+        auto use = [&](const Game& x) {
+            CHECK(x.lastHit.lane >= -1 && x.lastHit.lane < x.lesson->nLanes && x.nLast >= 0 && x.nLast <= 8);
+            CHECK(!x.toast.on || (std::memchr(x.toast.a, 0, sizeof x.toast.a) && std::memchr(x.toast.b, 0, sizeof x.toast.b)));
+            long sum = 0;
+            for (double t : {-1.0, now, kMaxTime + 1}) {
+                sum += (long)x.chromeKey(t) + x.bpmShown(t);
+                if (!x.playing()) continue;
+                const int r0 = x.tempo.repAt(t);
+                sum += x.repNumber(r0) + (long)x.tempo.noteT(r0 + 1, 15);
+                for (int l = 0; l < x.lesson->nLanes; ++l) sum += (int)x.judged(r0 & 0xFFFF, l, 3);
+            }
+            for (int i = 0; i < x.nLast; ++i) sum += std::lround(x.last[i].acc * 100);
+            return sum + std::lround(x.lastHit.d * 1000);
+        };
+        volatile long sink = 0;
+        std::mt19937 rnd(20261222);
+        int refused = 0;
+        int sent = 0;
+        auto deliver = [&](const std::vector<uint8_t>& m) {
+            Game x;
+            x.lesson = &L;
+            // of exactly its size, so that a byte too far is seen
+            const std::unique_ptr<uint8_t[]> exact(new uint8_t[m.size()]);
+            std::copy(m.begin(), m.end(), exact.get());
+            FeedReader r{exact.get(), exact.get() + m.size()};
+            x.feed(r);
+            ++sent;
+            if (r.ok) sink = sink + use(x);
+            else ++refused;
+            return r.ok;
+        };
+        for (size_t n = 0; n < bytes.size(); ++n)   // cut off anywhere: never whole
+            CHECK(!deliver(std::vector<uint8_t>(bytes.begin(), bytes.begin() + n)));
+        for (size_t at = 0; at < bytes.size(); ++at) {
+            std::vector<uint8_t> m = bytes;
+            for (uint8_t v : {0, 1, 9, 17, 127, 128, 255}) {
+                m[at] = v;
+                deliver(m);
+            }
+            for (uint32_t v : {0xFFFFFFFFu, 0x7FFFFFFFu, 0x80000000u, 0x7F800000u, 0x7FC00000u, 0u, 9u}) {
+                m = bytes;
+                std::memcpy(&m[at], &v, std::min(sizeof v, m.size() - at));
+                deliver(m);
+            }
+        }
+        /* Made to fit: everything else is right, one count is not. */
+        const size_t nSeg = 9, seg0 = nSeg + 1, segSize = 4 + 8 + 4;   // after mode, four flags and an int
+        const size_t nLast = seg0 + bytes[nSeg] * segSize + 5 * 4, last0 = nLast + 4;
+        CHECK(bytes[nSeg] == g.tempo.n && bytes[nLast] == g.nLast);
+        auto withCount = [&](size_t count, size_t first, size_t size, int n) {
+            std::vector<uint8_t> m(bytes.begin(), bytes.begin() + first), one(&bytes[first], &bytes[first] + size);
+            for (int k = 0; k < n; ++k) m.insert(m.end(), one.begin(), one.end());
+            m.insert(m.end(), bytes.begin() + first + bytes[count] * size, bytes.end());
+            m[count] = (uint8_t)n;
+            return m;
+        };
+        CHECK(deliver(withCount(nSeg, seg0, segSize, 8)) && !deliver(withCount(nSeg, seg0, segSize, 9)));
+        CHECK(!deliver(withCount(nSeg, seg0, segSize, 0)));   // playing, at no tempo
+        CHECK(deliver(withCount(nLast, last0, 5, 8)) && !deliver(withCount(nLast, last0, 5, 9)));
+        CHECK(g.toast.on);                                    // words with no end
+        std::vector<uint8_t> words = bytes;
+        const auto at = std::search(words.begin(), words.end(), g.toast.a, g.toast.a + sizeof g.toast.a);
+        CHECK(at != words.end());
+        std::fill(at, at + sizeof g.toast.a + sizeof g.toast.b, (uint8_t)'x');
+        CHECK(deliver(words));                                // use() looks for the end
+        for (int n = 0; n < 3000; ++n) {
+            std::vector<uint8_t> m = bytes;
+            for (int k = 1 + rnd() % 6; k > 0; --k) m[rnd() % m.size()] = (uint8_t)rnd();
+            if (n % 10 == 0) for (uint8_t& b : m) b = (uint8_t)rnd();
+            deliver(m);
+        }
+        CHECK(refused > sent / 5 && refused < sent);
+
+        Progress p;
+        for (int i = 0; i < 40; ++i) p.addRep(20700 + i);
+        p.record(0, 0, 3, 0.97f);
+        const std::string text = p.serialize();
+        for (int n = 0; n < 2000; ++n) {
+            std::string m = text.substr(0, n % 2 ? rnd() % text.size() : text.size());
+            for (int k = rnd() % 5; k > 0 && !m.empty(); --k) m[rnd() % m.size()] = (char)rnd();
+            if (n % 7 == 0) m += "today 99999999999 1\ndays 999999999999\n";
+            Progress q;
+            q.parse(m.c_str());
+            const int32_t day = q.today(-1);
+            CHECK(day >= 0 && day <= Progress::kMaxDay);
+            sink = sink + q.streak(day) + Progress::weekday(day) + q.totalStars();
+        }
     }
 
     if (s_fail) {
