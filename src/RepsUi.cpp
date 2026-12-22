@@ -55,6 +55,8 @@ constexpr float kLaneX = 52, kPlayhead = 82, kLaneY = 30, kLanesH = 146, kStripY
 constexpr float kFlowX = 40, kFlowHead = 46, kFlowY = 4, kFlowLH = 13;
 
 enum class Scr : uint8_t { Home, Courses, Lessons, Intro, Play, Results, Count };
+constexpr uint32_t kFeedMs = 500;             // the state goes out at least this often
+constexpr uint32_t kTooOldMs = 4 * kFeedMs;
 constexpr const char* kFeedApp = "Reps";      // the app's AppRegistry name
 
 struct State {
@@ -109,7 +111,8 @@ const Lesson& lesson() { return kCourses[S.ci].lessons[S.li]; }
 Progress& prog() { return *S.host.progress; }
 double audioNow()
 {
-    if (V.view == View::Shown) return V.t + (int32_t)(lv_tick_get() - V.tick) / 1000.0;
+    if (V.view == View::Shown)   // it stands still once the states stop coming
+        return V.t + std::min<int32_t>((int32_t)(lv_tick_get() - V.tick), 2 * kFeedMs) / 1000.0;
     return S.host.drums->now() - kOutputLatency;
 }
 int32_t clockDay() { return V.view == View::Shown ? V.day : S.host.clockDay ? S.host.clockDay() : -1; }
@@ -941,8 +944,6 @@ void drawMenuToast()
     Tx(S.toast.b, 160, 126, INK, F10, AC);
 }
 
-constexpr uint32_t kFeedMs = 500;          // the state goes out at least this often
-constexpr uint32_t kTooOldMs = 4 * kFeedMs;
 
 void drawWaiting()
 {
