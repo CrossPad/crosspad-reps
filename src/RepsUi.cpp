@@ -225,9 +225,10 @@ void Tri(float x1, float y1, float x2, float y2, float x3, float y3, uint32_t c)
     lv_draw_triangle_dsc_init(&d);
     d.color = lv_color_hex(c);
     d.opa = LV_OPA_COVER;
-    d.p[0] = {g_ox + I(x1), g_oy + I(y1)};
-    d.p[1] = {g_ox + I(x2), g_oy + I(y2)};
-    d.p[2] = {g_ox + I(x3), g_oy + I(y3)};
+    using P = lv_value_precise_t;
+    d.p[0] = {(P)(g_ox + I(x1)), (P)(g_oy + I(y1))};
+    d.p[1] = {(P)(g_ox + I(x2)), (P)(g_oy + I(y2))};
+    d.p[2] = {(P)(g_ox + I(x3)), (P)(g_oy + I(y3))};
     lv_draw_triangle(g_L, &d);
 }
 
