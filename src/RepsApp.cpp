@@ -76,7 +76,7 @@ struct PadHit {
 constexpr uint32_t kHits = 64;   // power of two
 PadHit s_hits[kHits];
 std::atomic<uint32_t> s_hitHead{0};
-uint32_t s_hitTail = 0;
+std::atomic<uint32_t> s_hitTail{0};
 
 class RepsPadLogic : public crosspad::IPadLogicHandler {
 public:
